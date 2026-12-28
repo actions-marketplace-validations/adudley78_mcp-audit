@@ -1,13 +1,28 @@
 name: CI
 
 on:
+  # Pushes to main, and every pull request.  A push to a branch that has a
+  # pull request used to start both, so each commit ran every job twice; on
+  # 2026-11-19 the second set waited for a macOS runner until its time limit
+  # (two runs cancelled with no step started).
   push:
+    branches: [main]
   pull_request:
+
+# Least privilege by default (2026-11 hardening): jobs that need more
+# declare it themselves.
+permissions:
+  contents: read
 
 jobs:
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
+    # Normal runs take 3-6 min on every OS. Without a limit a hang holds the
+    # runner for GitHub's 6-hour default (#274's Windows legs did exactly that).
+    # 35, not 20: on ubuntu-26.04 the apt packages for WebKit can take more than
+    # 10 minutes from a slow mirror (see "Install Playwright browsers").
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -16,6 +31,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -30,9 +47,29 @@ jobs:
 
       - name: Install Playwright browsers
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        # What happened (read from the job logs, 2026-11-19): the browser
+        # downloads take about 15 seconds.  The slow part is `install-deps`:
+        # on the ubuntu-26.04 runner image WebKit needs about 250 apt packages
+        # that the image does not have, and the mirror served them at well
+        # under 1 MB/s (112 packages in 3 minutes 14 seconds in one run).  A
+        # first fix stopped each try after 4 minutes; that killed apt mid-run,
+        # left the dpkg lock held, and made every retry fail.  So: retry the
+        # browser download only, run apt once with its own retries and never
+        # stop it early, and let the job limit below cover a slow mirror.
+        timeout-minutes: 25
         run: |
           uv pip install playwright --system
-          python -m playwright install chromium firefox webkit
+          for attempt in 1 2 3; do
+            if timeout -k 10 240 python -m playwright install chromium firefox webkit; then
+              break
+            fi
+            echo "::warning::Playwright browser download try ${attempt} failed or stalled"
+            if [ "${attempt}" = 3 ]; then
+              echo "::error::Playwright browser download failed three times"
+              exit 1
+            fi
+          done
+          echo 'Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/80-retries >/dev/null
           python -m playwright install-deps
 
       - name: Run tests
@@ -47,9 +84,12 @@ jobs:
   test-all-extras:
     name: Test all optional extras (ubuntu, 3.12)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -74,12 +114,31 @@ jobs:
         # Same pinned version R27 measured offline-verification behaviour
         # against (docs/offline-verification-findings.md); re-pin together if
         # that document is ever re-tested against a newer cosign.
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        # cosign-release is set explicitly: the installer's default moves with
+        # each installer release (v4.1.3 defaults to cosign v3.1.4), so an
+        # installer bump would otherwise silently re-version cosign (#276).
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.0.6
 
       - name: Install minisign
-        # Closes the same silent-skip gap for TestMinisignRoundTrip. Ubuntu's
-        # apt repo ships a current build; no separate installer action exists.
-        run: sudo apt-get update && sudo apt-get install -y minisign
+        # Pinned upstream release (jedisct1/minisign 0.12), checked by SHA-256,
+        # not apt: on 2026-11-11 the runner's Ubuntu mirror stopped resolving
+        # for over an hour and this step failed every run. The digest was taken
+        # from a tarball whose minisig verified against the author's published
+        # key (RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3).
+        # Closes the silent-skip gap for TestMinisignRoundTrip.
+        env:
+          MINISIGN_VERSION: "0.12"
+          MINISIGN_SHA256: 9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73
+        run: |
+          curl -fsSL --retry 3 -o minisign.tar.gz \
+            "https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/minisign-${MINISIGN_VERSION}-linux.tar.gz"
+          echo "${MINISIGN_SHA256}  minisign.tar.gz" | sha256sum -c -
+          tar xzf minisign.tar.gz minisign-linux/x86_64/minisign
+          sudo install -m 0755 minisign-linux/x86_64/minisign /usr/local/bin/minisign
+          rm -rf minisign.tar.gz minisign-linux
+          minisign -v
 
       - name: Run tests
         # This is also the only CI leg with cosign, minisign, AND (being
@@ -111,6 +170,42 @@ jobs:
         # A PR that adds a new finding ID without updating the mapping will fail here.
         run: python scripts/validate_owasp_mapping.py
 
+  runtime:
+    name: Runtime harness (${{ matrix.os }})
+    # EPIC-0009 Story 1.1: launches real, credential-free MCP servers from npm
+    # through `mcp-audit run` and checks the handshake and tool list match a
+    # direct launch (tests/runtime/). Network-dependent, so opt-in via
+    # MCP_AUDIT_RUNTIME_TESTS like demo/lock/run.sh above. GitHub-hosted
+    # ubuntu and macOS images ship Node and npx, so no setup-node step.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          pip install uv
+          uv pip install -e ".[dev]" --system
+
+      - name: Run runtime harness
+        env:
+          MCP_AUDIT_RUNTIME_TESTS: "1"
+        run: pytest tests/runtime/ -v
+
+      - name: Measure run cold-start overhead
+        run: python scripts/measure_run_overhead.py
+
   wheel-check:
     name: Wheel metadata
     runs-on: ubuntu-latest
@@ -121,6 +216,8 @@ jobs:
     # check is the invariant and runs on every PR.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
         # uv is deliberately unpinned. Downstream (CPython 3.12.14, uv.lock,
@@ -128,7 +225,7 @@ jobs:
         # uv fails the build immediately. latest-known was tried 2026-08-22
         # and resolved uv 0.12.4, which cannot fetch 3.12.14. Do not pin a
         # uv version — Dependabot does not bump action input strings.
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
 
@@ -186,6 +283,8 @@ jobs:
     # would not have caught the gap #94 sits in.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -233,6 +332,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Interpreter, extras, spec, PyInstaller, PYZ inspect, smoke, size:
       # one definition, shared with release.yml. Do not inline a copy here.
@@ -259,6 +360,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

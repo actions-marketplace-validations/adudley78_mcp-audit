@@ -29,8 +29,8 @@ _SCHEMA = (
 _VERSION = "2.1.0"
 _TOOL_NAME = "mcp-audit"
 _TOOL_VERSION = __version__
-_TOOL_URI = "https://github.com/adudley78/mcp-audit"
-_HELP_URI = "https://github.com/adudley78/mcp-audit#what-it-detects"
+_TOOL_URI = "https://github.com/adudley78/credenzo"
+_HELP_URI = "https://github.com/adudley78/credenzo#what-it-detects"
 
 # Maps our severity enum to SARIF result levels.
 # SARIF levels: "error" | "warning" | "note" | "none"
@@ -242,6 +242,12 @@ def _build_result(finding: Finding, rule_index: int) -> dict:
         ],
     }
 
+    if finding.line is not None and finding.line >= 1:
+        # SARIF 2.1.0 §3.30.5: the 1-based line the result sits on.
+        result["locations"][0]["physicalLocation"]["region"] = {
+            "startLine": finding.line
+        }
+
     if finding.exploit:
         # SARIF 2.1.0 §3.27.8: a result's propertyBag. Per CVE: kev, kev_added,
         # epss, epss_percentile, epss_date, public_poc (omitted when unknown).
@@ -260,9 +266,10 @@ def format_sarif(
     the first occurrence creates a rule entry; subsequent findings reference it
     by ``ruleIndex``.
 
-    Machine identity is recorded in ``runs[0].invocations[0]`` using the SARIF
-    ``machine``, ``account``, and ``operatingSystem`` properties.  *asset_prefix*
-    overrides the ``machine`` property when supplied (mirrors Nucleus behaviour).
+    Machine identity is recorded in ``runs[0].invocations[0]`` using the
+    ``machine`` and ``operatingSystem`` properties.  *asset_prefix* overrides
+    the ``machine`` property when supplied (mirrors Nucleus behaviour).  The OS
+    user name is never written: SARIF leaves the machine (docs/privacy.md).
 
     Args:
         result: The completed scan result to format.
@@ -295,7 +302,6 @@ def format_sarif(
         "executionSuccessful": True,
         "properties": {
             "machine": effective_machine,
-            "account": result.machine.username,
             "operatingSystem": (
                 f"{result.machine.os} {result.machine.os_version}".strip()
             ),

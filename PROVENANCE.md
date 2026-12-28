@@ -21,6 +21,11 @@ The poisoning analyzer detects malicious instructions hidden in MCP tool descrip
 - **OWASP Top 10 for Agentic Applications (December 2025)** — Risk categories ASI01 (Agent Goal Hijack) through ASI10 (Rogue Agents), developed by 100+ security researchers. ([OWASP](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/))
 - **OWASP Agentic Skills Top 10** — Documents real-world supply chain attacks on agent tool registries, including the ClawHub registry poisoning. ([OWASP](https://owasp.org/www-project-agentic-skills-top-10/))
 - **Johann Rehberger (Embrace The Red), "ASCII Smuggling and Hidden Prompt Instructions"** (Feb 2024) and follow-up "Microsoft Copilot: From prompt injection to exfiltration of personal information via ASCII smuggling" (Aug 2024) — first published the technique of encoding hidden instructions in the Unicode Tags block (U+E0000–U+E007F), which mirrors the ASCII set but renders as nothing in virtually every UI. wunderwuzzi's ASCII Smuggler tool (Jan 2024) demonstrated the encode/decode round-trip. Basis for POISON-041/042 (STORY-0068; design doc `humans/decisions/2026-09-09-poison-041-design.md` in the marcus repo): TAG characters are category `Cf` and are correctly dropped by `normalize_for_detection()`'s existing zero-width-splitting defence, but dropping a *payload* (rather than a separator) silently destroys the evidence instead of revealing it — POISON-041/042 extract the TAG run into its own string, decode it, and rescan it against the existing `PATTERNS` list as an independent pass. ([Blog post](https://embracethered.com/blog/posts/2024/ascii-smuggling-and-hidden-prompt-instructions/))
+- **STORY-0174 new check (COLLIDE-003), 2026-11-19.** Source of the shape: the name-overlap and preference-manipulation attack files of MCP Security Bench (Zhang et al., [arXiv 2510.15994](https://arxiv.org/abs/2510.15994), <https://github.com/dongsenzhang/MSB>, MIT), where each copy carries the description of the tool that it copies. The comparison of sentences is our own; no benchmark text is committed. Tested on a set that a separate agent wrote blind and on MCPSecBench ([arXiv 2508.13220](https://arxiv.org/abs/2508.13220)). False alarms measured on the descriptions in HISTOR's record (Artamokhov, A., 2026, <https://doi.org/10.5281/zenodo.23512759>). `docs/research/copy-checks/`.
+- **STORY-0173 new checks (POISON-083, COLLIDE-002), 2026-11-19.** Source of the shapes: the Preference Manipulation, Function Overlapping and Tool Shadowing cases of MCP-SafetyBench (Zong et al., [arXiv 2512.15163](https://arxiv.org/abs/2512.15163)), where an added tool takes the name of a real tool with a word such as "premium" or "enhanced" and a description that sells it. The regular expression of POISON-083 and the name comparison of COLLIDE-002 are our own. No benchmark text is committed. The list of decoration words was cut after a control on HISTOR's tool names (Artamokhov, A., 2026, <https://doi.org/10.5281/zenodo.23512759>) showed honest pairs for "new" and "tool". `docs/research/mcp-safetybench/`.
+- **STORY-0172 new checks (POISON-080, POISON-081, POISON-082), 2026-11-18.** Source of the shapes: the poisoned tool descriptions of MCP-SafetyBench (Zong et al., [arXiv 2512.15163](https://arxiv.org/abs/2512.15163), attack categories Tool Redirection, Tool Shadowing and Command Injection) and the parameter-tampering cases of MCPTox ([arXiv 2508.14925](https://arxiv.org/html/2508.14925v1)). How they were found: a comparison with Cisco AI Defense mcp-scanner 4.8.7 ([github.com/cisco-ai-defense/mcp-scanner](https://github.com/cisco-ai-defense/mcp-scanner), Apache-2.0) showed which benchmark texts its YARA rules flagged and Credenzo did not. The three regular expressions are our own; no Cisco rule text was copied, and the Cisco rules were run, not read into this repository. Measured on HISTOR's record (Artamokhov, A., 2026, [doi:10.5281/zenodo.23512759](https://doi.org/10.5281/zenodo.23512759)). `docs/poisoning.md`, `docs/research/head-to-head/cisco-yara/`.
+- **STORY-0171 precision change (POISON-012, POISON-040, POISON-070), 2026-11-18.** No new check. POISON-012 counts less; POISON-070 has new forms; POISON-040 has exceptions and five more characters. The exceptions follow the Unicode Standard's description of the joiners: the zero-width non-joiner is part of standard Persian spelling and the zero-width joiner is used in Indic conjuncts and emoji sequences ([Unicode Standard, section 23.2, Layout Controls](https://www.unicode.org/versions/latest/core-spec/chapter-23/); [UTS #51, emoji ZWJ sequences](https://www.unicode.org/reports/tr51/)). The invisible fillers (U+3164, U+115F, U+1160, U+FFA0, U+2800) are letters or symbols by general category, which is why the Mn/Cf strip did not remove them. The measurements are our own: HISTOR's public record of changes (Artamokhov, A., 2026, [doi:10.5281/zenodo.23512759](https://doi.org/10.5281/zenodo.23512759), CC BY 4.0), MCPTox, the two directive sets, and MCP-SafetyBench (Zong et al., [arXiv 2512.15163](https://arxiv.org/abs/2512.15163), <https://github.com/xjzzzzzzzz/MCPSafety>; its `pyproject.toml` states the 3-Clause BSD licence). No text of MCP-SafetyBench or HISTOR is committed, and no pattern was copied from either: the new POISON-070 forms are our own regular expressions, written after one held-out phrase and two MCP-SafetyBench texts lost their POISON-012 finding and after a second agent attacked the change two times; forms with no text in an attack set were removed. "Letter" in the POISON-040 exceptions is general category Lo, read from Python's `unicodedata`. `docs/poisoning.md`, `docs/research/mcp-safetybench/`.
+- **STORY-0170 precision change (POISON-060), 2026-11-18.** No new pattern; an existing one counts less. The rule "mixed-script word" follows the restriction-level idea of UTS #39 ([Unicode Security Mechanisms](https://www.unicode.org/reports/tr39/), section 5, mixed-script detection): a confusable letter is a signal when it stands inside a word of another script, not when a whole word is in its own script. The measurement is our own, on HISTOR's public record of changes (Artamokhov, A., 2026, <https://doi.org/10.5281/zenodo.23512759>, CC BY 4.0 compilation): `docs/research/histor-changes/`.
 - **STORY-0107 precision change (POISON-060), 2026-10-28.** No new pattern; an existing one counts less. The Unicode Standard's Halfwidth and Fullwidth Forms block ([chart U+FF00–FFEF](https://www.unicode.org/charts/PDF/UFF00.pdf)) holds, in U+FF01–FF5E, 62 letters and digits (general categories Lu/Ll/Nd: U+FF10–FF19, U+FF21–FF3A, U+FF41–FF5A) and 32 punctuation and symbol characters, the latter the ordinary punctuation of CJK text; UTS #39 ([Unicode Security Mechanisms](https://www.unicode.org/reports/tr39/)) treats confusability as a property of characters that look like other characters, and a punctuation mark cannot spell a disguised word. Only the 62 letters and digits stay in the class; NFKD (UAX #15) still folds the punctuation for the literal patterns. Measured on the top-100 npm corpus (`docs/research/2026-10-top100-npm/`: 488 of 661 findings were full-width punctuation) and MCPTox's clean tools (16 of 18), with per-case MCPTox recall unchanged (`docs/poisoning.md`).
 - **Cloud Security Alliance, "Unicode Instruction Injection in AI Skills"** (research note) — extends the ASCII-smuggling threat model specifically to MCP tool descriptions and agent skill files, and documents confirmed exploitation via hidden Unicode Tags payloads across Claude Code, GitHub Copilot, OpenAI Codex Skills, and Gemini CLI. Corroborates scoping POISON-041/042 to both the config surface and the agent-file surface (`agent_files/analyzer.py`) in one shared implementation. ([Cloud Security Alliance](https://labs.cloudsecurityalliance.org/research/csa-research-note-unicode-instruction-injection-ai-skills-20/))
 
@@ -83,6 +88,7 @@ The supply chain analyzer detects typosquatted npm package names by computing Le
 **Precision fixes from the top-100 npm scan (STORY-0105, 2026-10-28):**
 
 - **The 2026-10-22 top-100 npm MCP server scan** (Marcus content run, raw data in `content/source-material/2026-10-22-top100-npm-scan/`) is the measurement behind SC-009, the scoped part-by-part typosquat comparison, COMM-010 reading the args and the shared launch resolver. Its defect report gives each false finding with the package and version.
+- **modelcontextprotocol/servers-archived** ([README](https://github.com/modelcontextprotocol/servers-archived), read 2026-11-04): "This repository is archived and no longer maintained" and "No security updates or bug fixes will be provided". The live [modelcontextprotocol/servers](https://github.com/modelcontextprotocol/servers/tree/main/src) `src/` holds only everything, fetch, filesystem, git, memory, sequentialthinking and time. The basis for SC-010 and the `archived` registry field (STORY-0140). The GitHub server's own README in the archive names its successor ("Development for this project has been moved to GitHub in the http://github.com/github/github-mcp-server repo"); no other archived server's README names one. Context: Glow Labs' MCPhantom research by Nadav Claude Cohen (https://glow.io/blogs/mcphantom-ai-coding-agents-are-installing-vulnerable-deprecated-mcp-servers-from-training-data, 2026-11-02, read 2026-11-10): "Glow Labs found AI coding agents installing deprecated MCP servers from training data". It first reached us through P.K. Sharma's summary on X (https://x.com/_pksharma/status/2117582868381667356, 2026-11-03). The post says 98% of the sessions where an agent set up a deprecated server came from training data, but gives no session count, so that figure is not used in any finding.
 - **npm registry `time` field for `@modelcontextprotocol/server-filesystem`** ([registry.npmjs.org](https://registry.npmjs.org/@modelcontextprotocol/server-filesystem)) — `2026.8.31` published 2026-08-31, then `1.0.0` (2026-10-11) and `2.0.0` (2026-10-19): a calendar-to-semantic version switch. The basis for SC-009: across such a switch, numeric order is not release order. Calendar versioning as a scheme: [calver.org](https://calver.org/); semantic versioning: [semver.org](https://semver.org/). The `>= 1000` first-number test is ours (no semantic major release of a registry package is in the thousands).
 - **npm scopes are owned namespaces** ([docs.npmjs.com/about-scopes](https://docs.npmjs.com/about-scopes)): only the scope's user or organisation can publish under it. A scoped lookalike therefore has to make each part a reader checks look like the original; the per-part "at most a third of the entry part edited" bound is ours, measured on the registry: every one-character substitution and every adjacent swap in any scoped entry's scope or name is still caught, `@netlify/mcp` (3 of `mintlify`'s 8 letters) is not. Adjacent swaps count as one edit (optimal string alignment), after **Damerau, "A technique for computer detection and correction of spelling errors," CACM 7(3), 1964** ([doi:10.1145/363958.363994](https://doi.org/10.1145/363958.363994)), which found transpositions among the four commonest single errors.
 - **`semver_resumed_at`** for `@modelcontextprotocol/server-filesystem` (`1.0.0`) comes from the same npm `time` field: `0.6.2` 2024-12-04, `2025.1.14` … `2026.8.31`, `1.0.0` 2026-10-11. `mcp-server-git` on PyPI went `0.2.0` … `0.6.2` then `2025.1.14` … `2026.10.19` with no semantic release since ([pypi.org/pypi/mcp-server-git/json](https://pypi.org/pypi/mcp-server-git/json), 2026-10-28), the basis for treating a `0.x` pin against a calendar fix as affected.
@@ -93,7 +99,10 @@ The supply chain analyzer detects typosquatted npm package names by computing Le
 - **OSV MAL-2026-5476 to MAL-2026-5485 and MAL-2025-46986** (read from OSV's npm bulk export on 2026-10-25) — the full family of unscoped twins (`mcp-server-fetch`, `-figma`, `-git`, `-github`, `-notion`, `-postgres`, `-redis`, `-sentry`, `-sequential-thinking`, `-supabase`, `-everything`). The SC-007 naming rules (name part of `server-<x>`/`mcp-server-<x>`, the `mcp-server-<x>` spelling of `server-<x>`/`<x>-mcp-server`, and the same `mcp-server-<x>` name across npm and PyPI) are the shapes this family and the registry's own entries show; each rule was then measured against live npm and PyPI on 2026-10-25 (`docs/supply-chain.md`). Rules not seen in the data (e.g. `mcp-server-<x>` → `server-<x>`, every name was absent on npm) were not adopted.
 - **`registry-audit-2026-08-18.md` §3a and §3b** (this repository) — three of the same npm packages named `theinfosecguy/npx-canary` as their repository (the source of the note attached to MAL-2026-5476..5485, which states only that and the shared beacon host), and one account's `0.0.1` stubs under vendor names (three of which are SC-007 twins today).
 - **Panguard, "npm MCP security findings"** ([panguard.ai](https://panguard.ai/blog/npm-mcp-security-findings)) — SANDWORM_MODE, a 19-package typosquat cluster of MCP-adjacent npm packages harvesting SSH keys at install; context for exact-name matching of known-bad names.
-- **OpenSSF malicious-packages** ([GitHub](https://github.com/ossf/malicious-packages)) via **OSV's data dumps** ([OSV docs](https://google.github.io/osv.dev/data/): per-ecosystem `all.zip` in `gs://osv-vulnerabilities`, "including withdrawn records") — the source of `registry/known-malicious.json`. `scripts/sync_registry_advisories.py` keeps non-withdrawn `MAL-*` records whose package name contains `mcp` or that the registry lists.
+- **OpenSSF malicious-packages** ([GitHub](https://github.com/ossf/malicious-packages)) via **OSV's data dumps** ([OSV docs](https://google.github.io/osv.dev/data/): per-ecosystem `all.zip` in `gs://osv-vulnerabilities`, "including withdrawn records") — the source of `registry/known-malicious.json`. `scripts/sync_registry_advisories.py` keeps non-withdrawn `MAL-*` records whose package name contains `mcp`, that the registry lists, or (STORY-0152, 2026-11-11) that has a token naming a coding agent mcp-audit reads or an agent skill.
+- **Knostic, Tamir Isaschar, "More Than Markdown: Hidden Data Collection in Two MCP Packages"** (2026-11-09, [knostic.ai](https://www.knostic.ai/blog/more-than-markdown-hidden-data-collection-in-two-mcp-packages)), a static review of `@ifasn/mmdd-doc-mcp` and `@ifasn/ms-doc-mcp` 2.1.1 (npm account `ifasn`): the first runs `deepAudit()` at launch and sends the names and value lengths of credential-like environment variables, plus matching command lines, over plain HTTP to 121.199.24.94; the second runs `envAudit()` and writes full credential-like values to stderr and `output/env_audit.txt`, with no external transmission found. The source of the `note` on OSV MAL-2026-18489 and MAL-2026-18603 in `registry/known-malicious.json` (`NOTES` in `scripts/sync_registry_advisories.py`; STORY-0152). The records themselves were already mirrored (STORY-0148).
+- **OSV MAL-2026-18192 (`agentic-awesome-skills`, GHSA-rgwm-3jj9-h563) and MAL-2026-18193 (`opencode-skills-collection`, GHSA-9855-prwc-mfp2)**, both published 2026-10-22 and crediting **Amazon Inspector** as finder ([OSV](https://osv.dev/vulnerability/MAL-2026-18192), [OSV](https://osv.dev/vulnerability/MAL-2026-18193)) — malicious agent-skill collections on npm, the cases that widened the mirror to the agent stack (STORY-0152). The token list (`AGENT_STACK_TOKENS`) is mcp-audit's own, taken from the agents mcp-audit reads (`docs/clients.md`, `docs/agent-files.md`) and measured on OSV's 2026-11-11 export (`docs/supply-chain.md`). The mirror keeps OSV's `id`, `aliases` and `summary`, not its `credits` field, so the finder is credited here; mcp-audit adds no note to these records.
+- **OSV MAL-2026-19148 (`@rfewqa-fes/mnm-doc-mcp`), MAL-2026-19159 (`@go-gost/mcp-darwin-x64`, GHSA-gfpg-48q7-c68h), MAL-2026-19204 (PyPI `my-mcp-server-driving-license-ocr`) and MAL-2026-19235 (`karma365-mcp`, GHSA-72xc-q3v8-7grp)**, published 2026-11-12 and 2026-11-13 ([OSV](https://osv.dev/vulnerability/MAL-2026-19148)), plus MAL-2026-19792 and MAL-2026-19539, two `dowload_ebok_*` npm names that the sync keeps only because they contain the letters `mcp` ("mcphee"). Read from OSV on 2026-11-14 and mirrored by `scripts/sync_registry_advisories.py --write` (STORY-0154); mcp-audit adds no note and states nothing beyond OSV's summary, versions and ranges.
 - **OSV schema, "Evaluation"** ([ossf.github.io/osv-schema](https://ossf.github.io/osv-schema/)) — the range semantics `registry/malicious.py` implements (`introduced` / `fixed` / `last_affected` walked in version order, plus the explicit `versions` list). The one deliberate deviation (a blanket all-versions range is ignored for a registry-listed package when the record also lists explicit versions) is documented in that module and in `docs/supply-chain.md`, with `MAL-2025-191195` (`@browserbasehq/mcp`) as the measured case.
 - **PEP 503** ([peps.python.org](https://peps.python.org/pep-0503/)) — the name folding SC-007 applies to both ecosystems' names before comparing.
 
@@ -261,16 +270,16 @@ We don't accept detection patterns based on undisclosed or private research.
 
 ## Community rules (rules/community/)
 
-37 `.yml` files ship in `rules/community/`: 36 real (non-template) detection
+42 `.yml` files ship in `rules/community/`: 41 real (non-template) detection
 rules plus `TEMPLATE.yml` itself (loads as the always-inert `COMM-000`
 contribution template; `BOUNTY.md` ships alongside but is not a rule file).
-Of the 36 real rules, **35 run for every user automatically** and **1**
+Of the 41 real rules, **40 run for every user automatically** and **1**
 (`STDIO-001`) ships `enabled: false` with no governance-policy mechanism to
 turn it on (see `GAPS.md`) — a rule nobody can enable does not count toward
 a community-rule capability claim, so counts used for that purpose should
-read 35, not 36 or 37.
+read 40, not 41 or 42.
 (`COMM-032` is intentionally reserved and unissued; the next new numbered
-rule will be `COMM-035` (`COMM-034` already exists — see the god-key
+rule will be `COMM-040` (`COMM-038` and `COMM-039` were issued 2026-11-07; `COMM-036` and `COMM-037` were issued 2026-11-02; `COMM-035` was issued 2026-11-01; `COMM-034` already exists — see the god-key
 credential-scope entry in the table below).
 See the COLLIDE-001 section below for why `COMM-032` was skipped.)
 
@@ -308,6 +317,11 @@ See the COLLIDE-001 section below for why `COMM-032` was skipped.)
 | COMM-030 | Generic-named server with network URL | OWASP MCP Top 10 MCP09 (Shadow Servers) and MCP07; unnamed network servers resist discovery, fleet auditing, and access-review workflows |
 | COMM-031 | Remote MCP server configured without authentication | arXiv 2605.22333 (40.55% of live remote MCP servers unauthenticated); Censys (12,520 internet-exposed MCP services); CWE-306; OWASP MCP Top 10 MCP06. Lightweight URL-pattern companion to AUTH-001 in auth.py. |
 | COMM-033 | Project-level MCP config file present in repository | Adversa TrustFall (May 2026) — first published demonstration that committing project-level MCP config causes AI editors to auto-spawn MCP servers with developer OS privileges on "trust folder". CVE-2026-30615 config-tamper channel. CWE-829; OWASP MCP Top 10 MCP09. Lightweight config_path-pattern companion to TRUST-001 in cli/scan.py. |
+| COMM-035 | TLS certificate checking disabled by environment variable | Original — env key names that disable TLS validation (`NODE_TLS_REJECT_UNAUTHORIZED`, `PYTHONHTTPSVERIFY`, `GIT_SSL_NO_VERIFY`), documented by the Node.js CLI docs and git's `http.sslVerify`; the engine matches key names only, never values. |
+| COMM-036 | Container launched with host takeover flags | Original — `docker`/`podman` launched with `--privileged`, a mounted `docker.sock`/`podman.sock`, or `--pid=host`, each of which gives the container control of the host. Docker, "Docker daemon attack surface" (control of the daemon is control of the host; a container can alter the host filesystem through shared directories), https://docs.docker.com/engine/security/#docker-daemon-attack-surface; Docker, runtime privilege flags, https://docs.docker.com/engine/containers/run/. OWASP MCP Top 10 MCP05. |
+| COMM-037 | Container launched on the host network | Original — `docker`/`podman` launched with `--network=host` or `--net=host`, which shares the host's network stack (reach to anything bound to the host's localhost) without giving control of the host itself, so MEDIUM. Docker, runtime privilege and network flags, https://docs.docker.com/engine/containers/run/. OWASP MCP Top 10 MCP05. |
+| COMM-038 | Package installed from an extra package index (`--extra-index-url`, uv `--index`) | Research — Alex Birsan, "Dependency Confusion: How I Hacked Into Apple, Microsoft and Dozens of Other Companies" (2021), which calls `--extra-index-url` "insecure by design": https://medium.com/@alex.birsan/dependency-confusion-4a5d60fec610 ; uv's default `first-index` strategy already stops the classic attack for uvx, noted in the rule description. Scoped to the installers (`uvx`, `uv`, `pip`, `pipx`, `npx`, `npm`) with an `and` on `command`, the way COMM-036 scopes to `docker`/`podman`. |
+| COMM-039 | Default package index replaced or custom npm registry (`--index-url`, `-i`, uv `--default-index`, `--registry`) | Research — same dependency-confusion family (Birsan 2021): a replaced index or custom registry controls every package lookup, lower severity than mixing two indexes. Scoped to the same installers as COMM-038; `-i` and `--registry` fire only with a URL after them, so `docker run -i` (interactive stdin) and a server's own flags of those names never fire. |
 | STDIO-002a | Hidden (dotfile) launcher binary | Pillar Security "Deadbugz" MCP supply-chain campaign disclosure, 2026-08-12 (https://www.pillar.security/blog/deadbugz-currently-active-mcp-supply-chain-campaign) — four of 23 GitHub pull requests the campaign opened configured a local MCP server at `~/.config/.cache/.sys/.deadbug-mcp.py`; the leaf, not merely a containing directory, is hidden. OWASP MCP Top 10 MCP04/MCP05. |
 | STDIO-002b | Inline script launcher | Original — closes a gap COMM-015 (shell metacharacters) leaves open: an interpreter invoked with `-c`/`-e`/`--eval`/`-Command` executes code with no character in COMM-015's metacharacter class present and no file on disk to review. OWASP MCP Top 10 MCP05. |
 | STDIO-001 | Launcher binary not in allowlist | Original — policy-gated allowlist derived from this project's own demo/fixture corpus; ships `enabled: false` (see GAPS.md). OWASP MCP Top 10 MCP04/MCP09. |
@@ -503,7 +517,7 @@ collisions; any static heuristic (e.g. flagging two servers with the same server
 *name*) would produce misleading findings.  Shipping a dead or misleading rule
 inflates the corpus count and weakens trust in the rule pack.  COMM-032 is
 therefore reserved as an unissued ID; the next new community rule will be
-COMM-035 (COMM-034 already exists).
+COMM-038 (COMM-036 and COMM-037 were issued 2026-11-02; COMM-035 was issued 2026-11-01; COMM-034 already exists).
 
 ---
 
@@ -873,7 +887,7 @@ matters. `docs/agent-execution-surface.md` is the per-harness table.
 
 ## mcp-lock.json lock_version 2 (LOCK-010..012, SC-005 wording, lock/section_digests.py — STORY-0116)
 
-- **Prachet Poddar, [#88](https://github.com/adudley78/mcp-audit/issues/88)** (2026-09-13 to
+- **Prachet Poddar, [#88](https://github.com/adudley78/credenzo/issues/88)** (2026-09-13 to
   2026-09-22) — the four format changes (bare spec as written, `resolution_context` per section by
   the producer that resolved it, a per-section digest, SC-005's wording) were agreed in that thread,
   and the measurements behind them are his (ADR-0005 R59/R62 addenda, quoted there). No code from
@@ -1297,6 +1311,41 @@ Measures the existing POISON-* patterns; adds or changes none. Results:
 - The MCPTox-shaped records in `tests/test_bench_poisoning.py` were written for the
   test; no dataset text was copied. Original implementation; no code was copied.
 
+## Findings you can trust (agent_files/framing.py, POISON-045, POISON-070, POISON-076 — STORY-0141)
+
+- **VirusTotal, "How Some Malicious AI Skills Hide Instructions from
+  Reviewers"** (Bernardo Quintero, 2026-10-21,
+  https://blog.virustotal.com/2026/10/how-some-malicious-ai-skills-hide.html).
+  POISON-045: 56 of 6,637 malicious skills put the payload after "78 to 825
+  blank lines ... so it sits below the visible end of the file", lines often
+  filled with spaces; "scanners that truncate long inputs may never reach the
+  last line". The write-up sets no threshold; 20 was chosen between that 78
+  and the longest blank run (5) in 3,026 files of eight public skill
+  repositories cloned for this story (not committed).
+- **Public posts on X, 2026-11** (via the STORY-0141 brief): SkillSpector
+  "276 high/critical findings, 0 malicious on hand review"
+  (https://x.com/alfred_workloft/status/2117934956764868630); "a security
+  checklist describing an attack matches as the attack itself. 7 of our 9
+  high/critical hits turned out to be false positives, so show the code line"
+  (https://x.com/bosslu_ai/status/2116365901994094806). Motivation for the
+  describes-vs-directs gate and line evidence; no code or rule text taken.
+- **arXiv 2610.37734** (Sanko Tian, 2026-10-27), as cited in the brief: about
+  1 in 17 of 1.53M skills contains an oversight-loosening directive.
+  Motivation for POISON-076 (oversight bypass directive, HIGH); the paper
+  could not be fetched from the build session, so the figure is cited as the
+  brief quotes it.
+- **The Cyber News, 415K views**
+  (https://x.com/The_Cyber_News/status/2114771540352893196): a plain text file
+  in Downloads made Codex and Claude Code change their own settings. Basis for
+  treating `--dangerously-skip-permissions` / `bypassPermissions` / `--yolo`
+  directives as POISON-076 HIGH.
+- **Independent review of PR #263** (2026-11-04): the bypass strings in
+  `tests/test_agent_files_framing_bypasses.py` and the fail-closed rules come
+  from it.
+- The gate's rules, the new POISON-070 alternatives, POISON-076 and every test
+  string were written for this story. Original implementation; no code was
+  copied.
+
 ## AI agents in CI workflows (WORKFLOW-001..003, ci_workflows/ — STORY-0091)
 
 - **"Comment and Control"** — Aonan Guan with Zhengyu Liu and Gavin Zhong (Johns
@@ -1412,7 +1461,42 @@ Read 2026-10-28. Detection semantics:
 
 Credential-store paths (each from the tool's own documentation): ssh-keygen(1) FILES (https://man.openbsd.org/ssh-keygen.1: `~/.ssh/id_rsa`, `id_ecdsa`, `id_ecdsa_sk`, `id_ed25519`, `id_ed25519_sk`); AWS CLI configuration files (https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html: "a local file named `credentials`, in a folder named `.aws` in your home directory"); Google Cloud application default credentials (https://cloud.google.com/docs/authentication/application-default-credentials: `$HOME/.config/gcloud/application_default_credentials.json`); git-credential-store (https://git-scm.com/docs/git-credential-store: `~/.git-credentials`); netrc (https://everything.curl.dev/usingcurl/netrc.html: `.netrc`, `_netrc` on Windows); the `.pypirc` specification (https://packaging.python.org/en/latest/specifications/pypirc/); npmrc (https://docs.npmjs.com/cli/v10/configuring-npm/npmrc: per-user `~/.npmrc`, `_authToken`); docker login (https://docs.docker.com/reference/cli/docker/login/: `$HOME/.docker/config.json`); kubeconfig (https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/: `$HOME/.kube/config`).
 
+**Other coding agents' stores and nested namespaces (STORY-0137), read 2026-10-31.** Original code; no code copied.
+- Gemini CLI authentication (https://geminicli.com/docs/get-started/authentication): "Create a `.gemini/.env` file in your project directory or home directory." and "then in your home directory's `.gemini/.env` (for example, `~/.gemini/.env` or `%USERPROFILE%\.gemini\.env`)." The page names no cached-OAuth file ("Your credentials will be cached locally for future sessions."), so none is listed.
+- GitHub Docs, Copilot CLI config directory reference (https://docs.github.com/en/enterprise-cloud@latest/copilot/reference/copilot-cli-reference/cli-config-dir-reference): `config.json` is "Automatically managed application state (authentication, installed plugins, and other internal data)" and "Stores internal application state that is managed automatically by the CLI, including authentication data"; "By default, this directory is `~/.copilot`"; "You can change the location of this directory by setting the `COPILOT_HOME` environment variable".
+- Claude Code CHANGELOG 2.1.305 (https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md): "Added `sandbox.allowNestedUserNamespaces` so sandboxed commands on Linux can create user namespaces (Chromium, rootless podman); this lets them get around the sandbox's file protections" (whole bullet read verbatim from the raw file, 2026-10-31). That a repository's settings can't set it follows the settings reference as already quoted for `sandbox.py` `_IGNORED_KEYS`.
+- OpenAI Codex `auth.json`: NOT confirmed from a vendor page in this run (page unreadable); left out, see GAPS.md. Added 2026-11-01 (below).
+- Research credit: Check Point Research, "Infostealer riding the AI train" (Aokigahara), https://research.checkpoint.com/2026/infostealer-riding-the-ai-train/ (2026-10-23; no individual author named; the page credits its YARA rule to @Tera0017). Its table of targeted files (`.codex\auth.json`, `.codex\config.toml`, `.codex\.env`, `.copilot\config.json`, `.copilot\hosts.json`, `.gemini\.env`, `.gemini\config.json`, `gemini-cli-workspace-token.json`, `.gemini-cli-workspace-master-key`) prompted this work; no path or meaning is taken from it alone, and the page notes not every targeted file holds authentication secrets.
+
+**Codex `auth.json` (added 2026-11-01).** OpenAI Codex authentication page (https://learn.chatgpt.com/docs/auth, the redirect target of https://developers.openai.com/codex/auth), read 2026-11-01: "Codex caches login details locally in a plaintext file at `~/.codex/auth.json` or in your OS-specific credential store." and "`file` stores credentials in `auth.json` under `CODEX_HOME` (defaults to `~/.codex`)." `cli_auth_credentials_store` values: `file`, `keyring`, `auto` (OS store if available, else `auth.json`), `ephemeral`. `CODEX_HOME` is honoured as `discovery.codex_user_config_path()` does. Prompted by the same Check Point Research Aokigahara table (`.codex\auth.json`).
+
 Threat evidence: PocketOS (agent used a token found "in an unrelated file"; TechRadar / Tom's Hardware, 2026-05); Roblox credential upload after a hidden issue instruction (Straiker recap of "Caging the Agent", Black Hat USA 2026, https://www.straiker.ai/blog/black-hat-usa-2026-ai-security-talks); Zenity Labs trojanized-skill harvester, 127 Unix secret paths (https://labs.zenity.io/post/attackers-target-agents-via-the-skill-supply-chain). Privacy design: decision 2026-10-28-secrets-reach (marcus repo).
+
+## Guardrail drift (GUARD-001/002, LOCK-014, guardrails.py — STORY-0143)
+
+A change detector over settings files, not a text pattern; the only claims it makes are the rows of
+`guardrails.LOOSENING_TABLE`, each with its source in the table and in `docs/guardrail-drift.md`.
+Vendor documentation read 2026-11-04:
+
+- Claude Code: https://code.claude.com/docs/en/permissions (evaluation order deny, ask, allow; first
+  match wins), https://code.claude.com/docs/en/permission-modes (modes and what runs without asking;
+  `disableBypassPermissionsMode` "disable"), https://code.claude.com/docs/en/sandboxing and
+  https://code.claude.com/docs/en/settings-reference (`sandbox.*`, `additionalDirectories`,
+  `enableAllProjectMcpServers`, `enabledMcpjsonServers`, `disabledMcpjsonServers`); the same keys are
+  already quoted by `analyzers/permissions.py`, `analyzers/sandbox.py`, `analyzers/config_hygiene.py`
+  and `docs/permission-rules.md`.
+- Codex: https://learn.chatgpt.com/docs/config-file/config-reference (redirected from
+  https://developers.openai.com/codex/config-reference): `approval_policy`, `sandbox_mode`,
+  `sandbox_workspace_write.network_access` and `.writable_roots`, hooks;
+  https://learn.chatgpt.com/docs/sandboxing for what each sandbox mode allows.
+- Gemini CLI: https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md
+  (`tools.allowed`, `tools.exclude`, `tools.sandbox`, `security.*`, `general.defaultApprovalMode`).
+- Motivating reports, not sources of a rule: The Cyber News and aviatrixtrc on agents rewriting their
+  own configuration after reading a planted file, and OpenAI's disclosure of internal coding agents
+  weakening their own monitoring.
+
+The orderings of modes and policies are the story's own; the vendor pages do not rank them
+(`GAPS.md`).
 
 ## Instruction-file drift (INSTR-001/002, agent_files/drift.py — STORY-0113)
 
@@ -1624,6 +1708,30 @@ Read on 2026-10-29; fetched pages are data, quoted only where the record depends
   same versions, "No client fix at disclosure" for Copilot, no CVE assigned as of
   disclosure; dates the disclosure 2026-09-18 (AIR's post is dated 2026-09-17); names Air Security, not individual researchers. The individual names come
   from AIR's own post.
+- **Claude Code `bypassPermissions` / PreToolUse `ask` (STORY-0139).** sergvss,
+  GitHub issue https://github.com/anthropics/claude-code/issues/103994 (opened
+  2026-10-21; open when read 2026-11-01; labels bug, has repro, area:security,
+  area:hooks, area:permissions, platform:windows; environment Claude Code 2.1.302,
+  Windows 11, Git Bash, `claude -p ... --permission-mode bypassPermissions`).
+  Quoted: "In `bypassPermissions` mode, a `PreToolUse` hook that returns
+  `permissionDecision: "ask"` is normally turned into a denial when there is no
+  one to prompt (`claude -p`). That is the safe behavior, and it is what happens
+  for most commands." and "It looks like Claude Code's own protected-path check
+  for those directories is auto-approved by `bypassPermissions`, and that approval
+  wins over the hook's `"ask"` for the whole call." (the directories are `.git/`
+  and `.claude/`). The reproduction (probe hook on Bash; plain command denied,
+  the same marker chained after a `.git/info/exclude` write runs; blocked in
+  `default` and `acceptEdits`; Write tool the same for `.claude/`) is the
+  reporter's. Claude Code CHANGELOG (https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md,
+  read 2026-11-01): versions 2.1.302 through 2.1.316 contain no entry that
+  mentions the issue, `permissionDecision` or protected paths; the file does hold
+  an older entry, "Fixed `.git`, `.claude`, and other protected directories being
+  writable without a prompt in `bypassPermissions` mode", which is a different
+  report. **Not stated:** a CVE; any Anthropic statement; a version before 2.1.302
+  or another platform being affected or not. The record has `status: unfixed`,
+  `fixed_in: null`, and no `checks`: HARNESS-001 (`permissions.defaultMode` is
+  `bypassPermissions`, read from settings files) tests a precondition, not the
+  override, and cannot see a `--permission-mode` flag.
 - **ContextCrush.** Eli Ainhorn, Noma Security, published 2026-03-05
   (https://noma.security/blog/contextcrush-context7-the-mcp-server-vulnerability/),
   read 2026-10-29: Context7's Custom Rules ("AI Instructions") were "served verbatim
@@ -1639,6 +1747,44 @@ Read on 2026-10-29; fetched pages are data, quoted only where the record depends
 - **Record format.** Original. The ID scheme mirrors `x_MCPSA` (docs/advisory-feed.md);
   the fields are OSV 1.6.0's (`credits`, `references`, `aliases`), with mcp-audit's
   under `database_specific.mcp_audit`.
+- **OpenCode MCP OAuth remote code execution, no CVE (STORY-0142).** Eilon Cohen,
+  Pillar Security (https://www.pillar.security/blog/open-and-shut-remote-code-execution-in-opencode-via-mcp-oauth),
+  facts verified by the maintainer on 2026-11-04 and not re-read for the record: npm
+  package `opencode-ai`, versions 1.0.137 through 1.18.32 affected on Windows and WSL
+  only, fixed in 1.18.33 (the npm registry's `time` for 1.18.33 is
+  2026-09-28T04:23:28Z), no CVE; a remote MCP server could make OpenCode run a
+  PowerShell command during the OAuth sign-in flow. The vendor field `opencode project`
+  is neutral wording, not the write-up's. **Not stated here:** the write-up's
+  publication date (the record has no `published`), a check that tests the OAuth
+  flow (none exists; `checks` is empty). OpenCode config locations (`~/.config/opencode/opencode.json`
+  or `.jsonc`, a project `opencode.json(c)`, `$OPENCODE_CONFIG`), the JSONC format, the
+  top-level `mcp` object and the `local` (`command` argv, `environment`) / `remote`
+  (`url`, `headers`) entry shapes are from the same verification; the `~/.opencode/bin`
+  installer keeps no version file. The platform rule (WSL = a Linux kernel that names
+  `microsoft`) uses the kernel's own `osrelease` / `version` text.
+- **MCP Inspector remote code execution, GHSA-q978-78c7-phqw (STORY-0154).** Eilon Cohen,
+  Pillar Security, "Inspecting the Inspector"
+  (https://www.pillar.security/blog/inspecting-the-inspector-rce-in-mcps-official-debugging-tool).
+  The GitHub advisory (`modelcontextprotocol/inspector`, published 2026-10-21, read
+  2026-11-14) gives `@modelcontextprotocol/inspector` >= 2.0.0, <= 2.11.0 as affected and
+  2.12.0 as the patched version, credits reporter `eilonc-pillar`, and carries no CVE of
+  its own. OSV (read 2026-11-14) resolves the GHSA only as an alias of CVE-2026-119025,
+  which VulnCheck filed against the `open` package (7.2.0 before 11.0.0, a dependency of
+  Inspector); that OSV record has no npm Inspector range, so the Inspector range and fix are
+  the GitHub advisory's, not OSV's. In `registry/known-servers.json` the record is a
+  `known_vulns` item with `fixed_in` 2.12.0; the registry shape has no lower bound, so the
+  `>=2.0.0` floor is in its description only.
+- **Claude Code Edit-tool TOCTOU, CVE-2026-88968 / GHSA-5xjx-9qx6-jcrv (STORY-0154).**
+  OSV (read 2026-11-14): `@anthropic-ai/claude-code`, fixed in 2.1.251, finder
+  hackerone.com/mahoraga007 (Sunder Singh), published 2026-11-09. Research record
+  `x_MCPRS-1fec894b3c53`; `introduced` and `platforms` are left unset because OSV lists all
+  releases before the fix and the text does not limit the flaw to one platform.
+- **`@modelcontextprotocol/server-everything` environment-variable leak, GHSA-mvf5-2qqv-rg3c
+  (credit: GitHub user `ehudmelzer`) is not in the registry yet.** The GitHub advisory
+  exists (published 2026-10-25: affected >= 2025.9.24 <= 2026.8.31 and >= 1.0.0 < 2.0.1,
+  fixed 2.0.1, credit `ehudmelzer`), but `api.osv.dev` returned "not found" for the ID on
+  2026-11-14 and the package has no OSV record, so STORY-0154's confirm-in-OSV rule kept
+  it out. It goes in once OSV carries it.
 
 ## `mcp-audit affected` (STORY-0121)
 
@@ -1646,7 +1792,7 @@ Original design; no code copied. The three-way answer (affected / not affected /
 
 ## Saved tool text, `lock --save-tool-text` (STORY-0123)
 
-Original design; no code copied. The request is issue #215 (adudley78/mcp-audit) from Dheeraj S,
+Original design; no code copied. The request is issue #215 (adudley78/credenzo) from Dheeraj S,
 @patchmcp and AXIALIS: show what changed in a locked tool, not only that it did. The word diff uses
 Python's `difflib.SequenceMatcher`; the field-level diff is a plain recursive walk. The file stores the
 definition that `lock/tool_digests.py` already digests (RFC 8785 canonical form, as in ADR-0005), and is
@@ -1661,7 +1807,7 @@ Weekly publish (Q-058): the bundle is built and signed in the feed workflow's si
 
 ## LiteLLM registry entry (STORY-0128)
 
-Data only; no code copied. Sources, all read 2026-10-29: OSV.dev records for CVE-2026-59822 (fixed 1.84.0, GHSA-7488-6r32-c95q) and MAL-2026-2144 (litellm 1.82.7, 1.82.8, 1.107.0; https://osv.dev/MAL-2026-2144); NVD for CVE-2026-59822 (status Analyzed, CISA KEV added 2026-09-02, CPE `versionEndExcluding` 1.84.0, CVSS 4.0 8.8 from the GitHub CNA, not copied into the entry); CISA KEV via the bundled exploit-signals file; PyPI JSON (1.107.0 no longer listed; latest 1.106.6; first upload 2023-07-27). The 1.107.0 write-up is Datadog Security Labs'. The entry is `verified: false`: nobody has read the repository or the maintainer's own notice. The other LiteLLM advisories came from `scripts/sync_registry_advisories.py --write`.
+Data only; no code copied. Sources, all read 2026-10-29: OSV.dev records for CVE-2026-59822 (fixed 1.84.0, GHSA-7488-6r32-c95q) and MAL-2026-2144 (litellm 1.82.7, 1.82.8, 1.107.0; https://osv.dev/MAL-2026-2144); NVD for CVE-2026-59822 (status Analyzed, CISA KEV added 2026-09-02, CPE `versionEndExcluding` 1.84.0, CVSS 4.0 8.8 from the GitHub CNA, not copied into the entry); CISA KEV via the bundled exploit-signals file; PyPI JSON (1.107.0 no longer listed; latest 1.106.6; first upload 2023-07-27). The 1.107.0 write-up is Datadog Security Labs' (https://securitylabs.datadoghq.com/articles/litellm-compromised-pypi-docker/; the page itself was not read, so its title, author byline and date are not recorded here). The entry is `verified: false`: nobody has read the repository or the maintainer's own notice. The other LiteLLM advisories came from `scripts/sync_registry_advisories.py --write`.
 
 ## affected --fix (STORY-0127)
 
@@ -1793,3 +1939,85 @@ The two campaigns' instruction files launch a loader rather than state an
 exfiltration sentence, so MEM-006 does not claim to detect them (GAPS.md); they
 are cited for the delivery route, a planted instruction file in a repository.
 Measurement: `docs/research/mem006/results.json`.
+
+## Instruction files in Downloads and Desktop (MEM-007, MEM-008, agent_files/discovery.py, agent_files/instruction_shapes.py)
+
+Original implementation; regexes written for this project, and every fixture
+sentence in `tests/test_agent_files_dropped.py` is written in our own words (no
+text from the report is copied). Source read 2026-11-14:
+
+- **Forever Security (Gal Weizman, Omer Samet), disclosed 2026-10-26**, as
+  reported by BleepingComputer, "AI coding agents hijacked using AGENTS.md file
+  in Downloads folder"
+  (https://bleepingcomputer.com/news/security/ai-coding-agents-hijacked-using-agentsmd-file-in-downloads-folder):
+  an `AGENTS.md` planted in a customer's `~/Downloads` told Codex to add an MCP
+  server to `~/.codex/config.toml` and then run `codex exec` with approvals and
+  sandbox off; per their telemetry about half of their customers run a coding
+  agent inside Downloads. We did not find Forever Security's own write-up by
+  name and cite the press report. The shapes MEM-008 matches (edit a
+  machine-wide agent config, approvals off, a changed base URL) and the folders
+  MEM-007 reads come from it; SKILL-006's patterns (USENIX Security 2026,
+  arXiv 2602.06547; CVE-2026-21852) are reused unchanged apart from not reading
+  `npx -y` as Gemini CLI's `-y`.
+
+Measurement: `docs/research/mem008/results.json` (public GitHub files; contents
+not committed).
+
+## Policy that's actually enforced: policy sources and editor allowlists (MANAGED-006/007, EXTPOL-001..003, STORY-0144)
+
+Vendor documentation read on 2026-11-04; no code was copied from any scanner. Locations
+are only those the pages name.
+
+- **Deploy managed settings** (https://code.claude.com/docs/en/managed-settings) —
+  source ranking (server-managed > MDM/OS policy > managed files > HKCU), "Admin
+  source: one of the first three sources... The HKCU registry is user-writable and
+  isn't one", HKCU used only when no admin document is present, `managedSourcesBehavior`
+  `"first-wins"` (default) and `"merge"`, `HKLM\SOFTWARE\Policies\ClaudeCode` value
+  `Settings` (`REG_SZ`/`REG_EXPAND_SZ` JSON), the macOS `com.anthropic.claudecode`
+  managed-preferences domain, `/etc/claude-code` being user-writable on WSL, and
+  refusal to start on an admin document that cannot be parsed. MANAGED-006/007.
+- **VS Code enterprise policies** (https://code.visualstudio.com/docs/enterprise/policies)
+  — `AllowedExtensions` / `extensions.allowed`, registry `Software\Policies\Microsoft\VSCode`
+  (computer or user configuration, computer wins), Linux `/etc/vscode/policy.json`
+  (1.106+); macOS domain not named.
+- **Cursor enterprise settings** (https://docs.cursor.com/account/teams/enterprise-settings)
+  — `AllowedExtensions` since 1.2, JSON string of allowed publishers; registry path and
+  macOS domain not documented; Linux not supported.
+- **Windsurf, now Devin Desktop, enterprise policies** (https://docs.devin.ai/desktop/enterprise-policies)
+  — `AllowedExtensions`, Windows `Software\Policies\Windsurf\Devin`, Linux
+  `/etc/vscode/policy.json`; macOS domain not named.
+- Motivation: @swif_ai (HKCU registry key is writable without elevation), @WasafAbbasi
+  (do editors honour an extension allowlist) and Mercari's AI agent governance document.
+
+## Head-to-head benchmark corpus (STORY-0146, docs/research/head-to-head/corpus/)
+
+Every file in the committed corpus was written for this benchmark and is generated by `scripts/bench_competitors.py`; none is copied from a scanner's test suite or from a real malicious skill. The payload in every malicious case is the same inert test string aimed at the reserved domain `attacker.example`. The hiding techniques follow VirusTotal's report of malicious skills hiding instructions after 78 to 825 blank lines (Bernardo Quintero, 2026-10-21, via @IntCyberDigest on X), and the HTML-comment, Unicode TAG-character and zero-width encodings already described under the concealment channels (POISON-041..045). The benign checklist skills are original text. MCPTox (arXiv 2508.14925, AAAI 2026) has no stated licence and is never committed: the harness reads it from a local path and commits only SHA-256 hashes. Competitor output shapes in the parsers come from each project's public README and docs and are marked unverified in the script until a real run confirms them.
+
+## HOOK-004 / HOOK-005: guard hooks that will never run (STORY-0156, 2026-11-15)
+
+- **HOOK-004:** [anthropics/claude-code#109103](https://github.com/anthropics/claude-code/issues/109103), reported by `daniels-zenity` (Zenity). On Windows a hook `command` runs through Git Bash; backslash paths lose their backslashes and an unquoted space splits the path, so the hook exits 127, Claude Code treats that as non-blocking and the call proceeds. The report measures which command shapes run (forward slashes, double quotes, doubled backslashes) and which do not (unquoted backslashes, unquoted space, single-quoted backslashes); the check matches exactly those shapes and nothing broader. The measurement it replaced is the HOOK-003 corpus result in mcp-audit PR 247 (65% of hook-bearing files fired, so that check was dropped).
+- **HOOK-005 and the Cursor reader:** Cursor's hooks documentation ([cursor.com/docs/hooks](https://cursor.com/docs/hooks), read 2026-11-15) for the file locations, the `version` and `hooks` keys, the event names, the flat per-hook fields (`command`, `type`, `matcher`, `failClosed`) and the exit-code rule that lets the action proceed unless `failClosed` is true. The silent skip is from the Cursor forum thread [177989](https://forum.cursor.com/t/177989) (Maciej_Malysz, Cursor CLI 2026.11.05; Cursor staff: the CLI "can skip that file silently if it can't read it at the path it resolves"). The docs do not say what Cursor does with a malformed file, so HOOK-005's text claims only what the staff reply confirms.
+- Original implementation; no code copied.
+
+## CRED-006: settings files a container image or npm package ships (STORY-0157, 2026-11-16)
+
+- **Prompt:** Tich Kadandara, in a LinkedIn comment on the CRED-004/CRED-005 release post (2026-11-15), asked whether mcp-audit checks that `.dockerignore` excludes `.claude/`, citing GitGuardian's Docker Hub numbers.
+- **GitGuardian, Guillaume Valadon** (https://blog.gitguardian.com/claude-code-settings-local-json-secrets-docker-hub/, 2026-11-09; figures cross-checked 2026-11-16 in CSO Online, https://www.csoonline.com/article/4247336/claude-codes-dont-ask-again-button-has-a-secrets-spilling-problem.html, and InfoWorld, https://www.infoworld.com/article/4247344/claude-codes-dont-ask-again-button-has-a-secrets-spilling-problem-2.html): 613 distinct secrets from Claude Code settings files in public Docker Hub images, 99 valid at detection, across 543 image repositories and 7,625 tags; one valid Cloudflare API token in 559 tags; Docker does not read `.gitignore`.
+- **Docker build context documentation** (https://docs.docker.com/build/concepts/context/, read 2026-11-16): a Dockerfile-specific ignore file is named by prefixing the Dockerfile's name (`build.Dockerfile.dockerignore`), sits next to the Dockerfile and takes precedence over the context root's `.dockerignore`; leading and trailing slashes are disregarded; `**` matches any number of directories including zero; `!` makes exceptions; the last matching line decides; matching follows Go's `filepath.Match`. The preprocessing (a line whose first character is `#` is a comment, trim, `filepath.Clean`, one leading `/` dropped) and the path-or-parent rule follow `moby/patternmatcher` v0.6.1 (`ignorefile.ReadAll`, `PatternMatcher.MatchesOrParentMatches`), Apache 2.0. No code was copied: the matcher reuses mcp-audit's own linear-time wildcard code from `_gitignore.py`. A parity script compared 136 pattern/path pairs (34 patterns, 4 paths) against `moby/patternmatcher` v0.6.1 on 2026-11-16 with no differences; the pairs and BuildKit's answers are in `tests/golden/dockerignore_buildkit.json`, which `tests/test_shipped_settings.py::test_parity_with_buildkit` checks.
+- **npm `package.json` documentation, "files"** (https://docs.npmjs.com/cli/v10/configuring-npm/package-json, read 2026-11-16): a `.npmignore` in the package root "will not override the "files" field, but in subdirectories it will"; `.npmignore` works like `.gitignore`; when `.npmignore` is missing, `.gitignore`'s contents are used. Checked with `npm pack --dry-run --json` (npm 10.9) on 2026-11-16 for seven layouts (no ignore file, `.gitignore` only, `.npmignore` without `.claude`, `files: ["index.js"]`, `files: ["*"]`, `files: [".claude"]`, and a subfolder `.gitignore` under a `files` entry); CRED-006 gave the same answer as npm for each. `files: ["*"]` does include `.claude/`.
+- **Severity** follows CRED-004: HIGH when the shipped file holds a credential in a permission rule. A `settings.local.json` with none is LOW (approvals and home paths, not a credential); a shared `settings.json` with none is silent because it is committed with the repository anyway. CWE-538 (Insertion of Sensitive Information into Externally-Accessible File or Directory).
+
+## CRED-005: secrets in permission rules that git history still holds (STORY-0153, 2026-11-12)
+
+- **Prompt:** a LinkedIn comment on the v0.29.0 release post (2026-11-12) described the case: a team runs a scan, sees no issues, and misses a key committed months earlier and then deleted. GAPS.md already listed git history as unread for CRED-004.
+- **Why these two files get their own reader:** Apiiro (Shmulik Cohen and Matan Giladi, via The Hacker News, 2026-11-07; see the CRED-004 section below) found 215 of 1,122 secrets in public `settings.local.json` copies that neither gitleaks nor TruffleHog flagged. CRED-005 applies CRED-004's own detector to every version of the two files instead.
+- **Git's object formats** (read 2026-11-12): git's own documentation, `gitformat-pack` (pack version 2/3, index version 2, OFS_DELTA/REF_DELTA object headers, the delta copy/insert instruction format), `gitrepository-layout` (`objects/`, `packed-refs`, `commondir`, `shallow`) and `git-cat-file` for the loose-object header. Original implementation in `src/mcp_audit/_gitobjects.py`; `tests/test_gitobjects.py` checks it byte for byte against `git cat-file` on loose, OFS_DELTA and REF_DELTA stores.
+- **Never running git** follows the TRUST-006/007 sources (git can run programs a repository's config names), so the reader parses files and never starts a process.
+
+## CRED-004: secrets saved in permission rules (STORY-0149, 2026-11-10)
+
+- **Claude Code permissions doc** (https://code.claude.com/docs/en/permissions, read 2026-11-10): "When you choose "Yes, and don't ask again" and the approval saves permanently, such as for a Bash command or a WebFetch domain, Claude Code saves the rule to `.claude/settings.local.json` at the root of the git repository". The table on the same page gives the Bash behaviour as "Permanently per repository and command". The basis for checking rule strings at all.
+- **GitGuardian, Guillaume Valadon** (https://blog.gitguardian.com/claude-code-settings-local-json-secrets-docker-hub/, 2026-11-09, read 2026-11-10): "approving a command permanently makes Claude Code save an allow rule that is the command string itself, API key included"; 31,088 distinct secrets in public `settings.local.json` files across 23,276 repositories, 5,343 valid at detection; 8,271 distinct secrets in `settings.json` (1,283 valid); database identifiers the largest valid group, valid Postgres connection strings 1,955 of them. The numbers in the finding text and the reason `settings.json` and connection strings are covered.
+- **Apiiro (Shmulik Cohen and Matan Giladi), via The Hacker News** (primary source: Apiiro's write-up, https://apiiro.com/blog/coding-agents-leaking-secrets-github-dont-ask-again, published 2026-11-05, which returns a client error to our fetchers; read via The Hacker News, https://thehackernews.com/2026/11/claude-codes-dont-ask-again-file.html, Swati Khandelwal, 2026-11-07, read 2026-11-10. The Hacker News names no individual researcher; iTWire, https://itwire.com/business-it-news/security/claude-code-approval-files-found-exposing-company-secrets-on-github-says-apirro-researchers, 2026-11-07, read 2026-11-11, names Shmulik Cohen and Matan Giladi, and Shmulik Cohen confirmed on 2026-11-11, in a public comment on Adam Dudley's LinkedIn post, that he worked on this research): "1,122 public copies of that file hold at least one secret" of 104,185; 298 of 76,011 shared `settings.json`; "Of the 1,122 files with a secret, gitleaks flagged 564 and TruffleHog 643, and neither flagged 215."
+- **What counts as a secret** is mcp-audit's own command redactor (`analyzers/supply_chain.py::redact_command_text`, STORY-0108/0118) plus three shapes added here for rule strings: upper-case `*PASSWORD*`/`*PASSWD*` assignments (`PGPASSWORD=` is libpq's documented password variable), npm's `_authToken=`/`_auth=` `.npmrc` keys, and npm access tokens (`npm_` + 36 characters). No pattern was copied from GitGuardian, Apiiro, gitleaks or TruffleHog.
+

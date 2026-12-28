@@ -1,4 +1,4 @@
-"""STORY-0121: ``mcp-audit affected``."""
+"""STORY-0121: ``credenzo affected``."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ runner = CliRunner()
 FS = "@modelcontextprotocol/server-filesystem"
 PLUGIN4SHELL = "x_MCPRS-4ad8c07d80d7"
 CONTEXTCRUSH = "x_MCPRS-32fc646f6f96"
+BYPASS_ASK = "x_MCPRS-c83726dd3047"
 
 
 def _entry(**over: Any) -> RegistryEntry:
@@ -413,7 +414,7 @@ class TestResearchRows:
         rows = m.research_rows(rec, None, notes)
         assert [r.status for r in rows] == [Status.COULDNT_CHECK]
         assert "no installed version shows exposure" in rows[0].evidence
-        assert len(notes) == 1 and "No mcp-audit check tests" in notes[0]
+        assert len(notes) == 1 and "No Credenzo check tests" in notes[0]
 
     def test_high_check_result_is_affected(self) -> None:
         finding = Finding(
@@ -588,10 +589,40 @@ class TestCli:
         out = " ".join(result.output.split())
         assert "COULDN'T CHECK" in out and "Context7 MCP (Upstash)" in out
         assert "fixed in the vendor's service (no client update)" in out
-        assert "No mcp-audit check tests this condition" in out
+        assert "No Credenzo check tests this condition" in out
         # The plugin-directory wording belongs to Plugin4Shell only.
         assert "plugin" not in out.lower()
         assert "AFFECTED" not in out.replace("0 affected", "")
+
+    def test_client_bug_record_is_couldnt_check_not_vendor_service(self) -> None:
+        result = _run(BYPASS_ASK, "-f", "json")
+        assert result.exit_code == 0
+        doc = json.loads(result.output)
+        (row,) = doc["results"]
+        assert row["status"] == "COULDN'T CHECK"
+        assert row["fixed_in"] is None
+        assert row["reason"] == "harness-version"
+        assert "Claude Code (Anthropic)" in row["subject"]
+        assert "service" not in row["evidence"]
+        out = " ".join(_run(BYPASS_ASK).output.split())
+        assert "No Credenzo check tests this condition" in out
+        assert "vendor's service" not in out and "plugin" not in out.lower()
+
+    def test_client_bug_record_with_an_install_is_still_couldnt_check(self) -> None:
+        from mcp_audit import harness_versions as hv  # noqa: PLC0415
+
+        rec = load_research_records().lookup(BYPASS_ASK)
+        assert rec is not None
+        scan = hv.HarnessScan(
+            installs=[
+                hv.HarnessInstall("claude-code", "Claude Code", "2.1.302", "/a", "npm")
+            ]
+        )
+        rows = m.research_rows(rec, None, [], scan)
+        assert [r.status for r in rows] == [Status.COULDNT_CHECK]
+        assert "2.1.302 is installed" in rows[0].evidence
+        assert "no fixed version" in rows[0].evidence
+        assert rows[0].reason == "harness-version"
 
     def test_record_without_checks_json_has_one_couldnt_check_row(self) -> None:
         result = _run(CONTEXTCRUSH, "-f", "json")

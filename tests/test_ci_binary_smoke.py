@@ -8,9 +8,14 @@ and release cannot drift on interpreter, extras, spec, or PyInstaller.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -106,7 +111,7 @@ def test_shared_action_is_the_binary_recipe() -> None:
     assert "actions/setup-python@" not in uses
     assert "uv python install" in runs
     assert "uv sync --all-extras" in runs
-    assert "uv run pyinstaller ${{ inputs.spec }}" in runs
+    assert 'uv run pyinstaller "$SPEC"' in runs
     assert "scripts/inspect_frozen_binary.py" in runs
     assert "scripts/generate_release_sbom.py" in runs
     assert "scripts/smoke_test.py" in runs
@@ -122,7 +127,7 @@ def test_publish_pypi_installs_the_composite_python_pin() -> None:
     release = _load(RELEASE_YML)
     setup = next(
         s
-        for s in _steps(release["jobs"]["publish-pypi"])
+        for s in _steps(release["jobs"]["build-dist"])
         if s.get("name") == "Set up Python"
     )
     assert setup["run"].strip() == f"uv python install {pin}"
@@ -147,7 +152,7 @@ def test_release_and_wheel_check_emit_named_sboms() -> None:
         str(s.get("run", "")) for s in _load(BUILD_ACTION_YML)["runs"]["steps"]
     )
     assert "--require pillow,reportlab" in action_runs
-    assert "mcp-audit-${{ inputs.target }}.cdx.json" in action_runs
+    assert '"dist/mcp-audit-$TARGET.cdx.json"' in action_runs
     sh = (ROOT / "scripts" / "generate_wheel_sbom.sh").read_text(encoding="utf-8")
     assert pin in sh
 
@@ -243,6 +248,7 @@ def test_dependabot_scans_every_composite() -> None:
     assert "/" in directories
     assert "/.github/actions/*" in directories
     assert "/setup-action" in directories
+    assert "/team" in directories
     assert "directory" not in actions_update
     assert actions_update["open-pull-requests-limit"] == 5
     group = actions_update["groups"]["github-actions"]
@@ -250,7 +256,11 @@ def test_dependabot_scans_every_composite() -> None:
     assert group["group-by"] == "dependency-name"
 
     # Every third-party-action composite is a scanned directory.
-    scanned_roots = {ROOT / ".github" / "actions", ROOT / "setup-action"}
+    scanned_roots = {
+        ROOT / ".github" / "actions",
+        ROOT / "setup-action",
+        ROOT / "team",
+    }
     for action_yml in ROOT.rglob("action.yml"):
         if "examples" in action_yml.parts or action_yml == ROOT / "action.yml":
             continue
@@ -258,3 +268,76 @@ def test_dependabot_scans_every_composite() -> None:
         if parent.parent == ROOT / ".github" / "actions":
             continue  # covered by the glob
         assert parent in scanned_roots or parent.parent in scanned_roots, parent
+
+
+def _action_step(name: str) -> dict:
+    steps = _load(BUILD_ACTION_YML)["runs"]["steps"]
+    matches = [s for s in steps if s.get("name") == name]
+    assert len(matches) == 1, name
+    return matches[0]
+
+
+def test_dependency_install_waits_longer_for_a_slow_download() -> None:
+    """A slow runner network failed `uv sync` at uv's 30-second default."""
+    step = _action_step("Install dependencies")
+    assert step["env"]["UV_HTTP_TIMEOUT"] == "120"
+    # A runner that cannot connect to the index for a minute (2026-11-20).
+    assert step["env"]["UV_HTTP_CONNECT_TIMEOUT"] == "30"
+    assert step["env"]["UV_HTTP_RETRIES"] == "8"
+    # `uv python install` downloads CPython and gets the same limits.
+    python = _action_step("Set up Python")
+    for name in ("UV_HTTP_TIMEOUT", "UV_HTTP_CONNECT_TIMEOUT", "UV_HTTP_RETRIES"):
+        assert python["env"][name] == step["env"][name], name
+    assert step["run"] == "uv sync --all-extras --locked"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the step with bash")
+@pytest.mark.parametrize(
+    ("value", "accepted"),
+    [
+        ("3.12.14", True),
+        ("3.13", True),
+        ("3.12.14\nEVIL=1", False),
+        ("3.12 ", False),
+        ("", False),
+        (".3", False),
+        ("3.", False),
+        ("3.12.14;id", False),
+    ],
+)
+def test_python_version_input_can_only_be_a_version_number(
+    tmp_path: Path, value: str, accepted: bool
+) -> None:
+    """The value is written to GITHUB_ENV; only a version number may get there."""
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is not installed")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_python = fake_bin / "fake-python"
+    fake_python.write_text("#!/bin/sh\necho Python 0\n")
+    fake_python.chmod(0o755)
+    fake_uv = fake_bin / "uv"
+    fake_uv.write_text(f'#!/bin/sh\n[ "$2" = find ] && echo "{fake_python}"\nexit 0\n')
+    fake_uv.chmod(0o755)
+    env_file = tmp_path / "github_env"
+    env_file.write_text("")
+    done = subprocess.run(  # noqa: S603 — bash runs the step text from this repository
+        [bash, "-c", _action_step("Set up Python")["run"]],
+        env={
+            "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
+            "PYTHON_VERSION": value,
+            "GITHUB_ENV": str(env_file),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    written = env_file.read_text()
+    if accepted:
+        assert done.returncode == 0, done.stderr
+        assert written == f"UV_PYTHON={value}\n"
+    else:
+        assert done.returncode != 0
+        assert written == "", "nothing may reach the environment file"

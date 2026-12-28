@@ -210,6 +210,39 @@
       ]
     },
     {
+      "finding_id": "CRED-004",
+      "finding_title": "Secret saved in a permission rule",
+      "owasp_codes": [
+        "MCP01"
+      ],
+      "owasp_names": [
+        "Token Mismanagement and Secret Exposure"
+      ],
+      "notes": "HIGH when the Claude Code settings file is committed or headed for git (a project .claude/settings.json in a work tree, or a .claude/settings.local.json no ignore file covers, or whose .claude is a symlink); MEDIUM otherwise (user settings, an ignored or out-of-repo local file, or unknown git state). A permissions.allow/ask/deny string holding a token, key, password or connection string, as Claude Code's \"Yes, and don't ask again\" saves the approved command word for word. Rules are quoted with the secret redacted. CWE-312. Source: code.claude.com/docs/en/permissions; GitGuardian (Guillaume Valadon, 2026-11-09); Apiiro via The Hacker News (2026-11-07). Pipeline step 0b (STORY-0149)."
+    },
+    {
+      "finding_id": "CRED-005",
+      "finding_title": "Secret in a permission rule in git history",
+      "owasp_codes": [
+        "MCP01"
+      ],
+      "owasp_names": [
+        "Token Mismanagement and Secret Exposure"
+      ],
+      "notes": "HIGH. A permissions.allow/ask/deny string holding a credential in a version of the repository's root .claude/settings.json or .claude/settings.local.json that a commit reachable from a ref or HEAD contains, and that is not in today's file (CRED-004 reports today's). Read from git's object files (loose and packed), never by running git; one finding per file, rules quoted with the secret redacted. CWE-312. Source: Apiiro via The Hacker News (2026-11-07: 215 of 1,122 secrets in public settings.local.json copies missed by gitleaks and TruffleHog); GAPS.md CRED-004 entry. Default scan and scan --project (STORY-0153)."
+    },
+    {
+      "finding_id": "CRED-006",
+      "finding_title": "Claude Code settings file copied into a container image or npm package",
+      "owasp_codes": [
+        "MCP01"
+      ],
+      "owasp_names": [
+        "Token Mismanagement and Secret Exposure"
+      ],
+      "notes": "HIGH when the shipped .claude/settings.json or .claude/settings.local.json holds a credential in a permission rule (CRED-004's detector); LOW for a settings.local.json with no recognised secret; a shared settings.json with no secret is not reported. A Dockerfile whose final image (final stage, its FROM chain, and COPY --from of a stage that copied the context) takes the file from the build context because .dockerignore (or <Dockerfile>.dockerignore, or COPY --exclude) does not exclude it, matched with BuildKit's rules; or a non-private npm package whose files field includes it, or whose .npmignore/.gitignore files do not exclude it (npm does not read git's global excludes or .git/info/exclude). CWE-538. Source: GitGuardian (Guillaume Valadon, 2026-11-09: 613 secrets from Claude Code settings files in public Docker Hub images, 99 valid); reported by Tich Kadandara. Default scan and scan --project (STORY-0157)."
+    },
+    {
       "finding_id": "TRANSPORT-001",
       "finding_title": "Unencrypted remote endpoint (HTTP)",
       "owasp_codes": [
@@ -315,6 +348,17 @@
       "notes": "Fires instead of SC-004 when the launch pins an exact version and every remaining recorded advisory's fixed_in uses a different version numbering scheme (calendar version such as 2025.7.1, first number >= 1000, versus semantic version such as 2.0.0) and the registry cannot order them: with the entry's semver_resumed_at the pair is ordered (SC-004 or no finding); without it a 0.x semantic pin against a calendar fix stays SC-004 HIGH, every other cross-scheme pair is SC-009. INFO. Not an advisory (classify.NON_ADVISORY_IDS). Offline (STORY-0105, top-100 scan Q-010)."
     },
     {
+      "finding_id": "SC-010",
+      "finding_title": "Archived MCP server, no security fixes coming",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "Fires when a launch exactly matches a registry entry with archived: true. The registry sets archived only from the upstream repository's own notice (archive_notice) and names a successor only when that notice does. The eleven @modelcontextprotocol reference servers moved to modelcontextprotocol/servers-archived, whose README says no security updates or bug fixes will be provided. MEDIUM. Not an advisory (classify.NON_ADVISORY_IDS). Offline (STORY-0140)."
+    },
+    {
       "finding_id": "SC-007",
       "finding_title": "Unscoped twin of a known package",
       "owasp_codes": [
@@ -335,6 +379,17 @@
         "Software Supply Chain Attacks"
       ],
       "notes": "Exact-name match, per ecosystem, against registry/known-malicious.json, a bundled mirror of OSV MAL-* records for npm/PyPI packages whose name contains 'mcp' or that the registry lists. CRITICAL when the launch installs a listed release (pinned to one, or OSV marks every release / every release from a version on); MEDIUM when only past releases are listed and the launch is unpinned. Offline (STORY-0097)."
+    },
+    {
+      "finding_id": "SC-011",
+      "finding_title": "Known malicious package in the npx cache",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "Fires when a package.json under the npm cache's _npx/*/node_modules (top level, scoped names included) has a name and version that an OSV MAL-* record in registry/known-malicious.json covers: the same exact-name mirror as SC-008, assessed as a pin. Catches skill collections installed from a shell (npx <pkg>), which leave no MCP config entry. CRITICAL. Default scan only (no explicit path). Offline. An empty or cleared cache proves nothing (STORY-0158)."
     },
     {
       "finding_id": "VULN-UNPINNED",
@@ -487,7 +542,7 @@
         "Command Injection and Execution",
         "Context Injection and Over-sharing"
       ],
-      "notes": "STORY-0101: the sink is comms_out \u2014 a server that posts to a shared service (issue or PR comment, git push, chat message, webhook). Same OWASP codes as its network_out twin (TOXIC-001)."
+      "notes": "STORY-0101: the sink is comms_out — a server that posts to a shared service (issue or PR comment, git push, chat message, webhook). Same OWASP codes as its network_out twin (TOXIC-001)."
     },
     {
       "finding_id": "TOXIC-009",
@@ -500,7 +555,7 @@
         "Token Mismanagement and Secret Exposure",
         "Context Injection and Over-sharing"
       ],
-      "notes": "STORY-0101: the sink is comms_out \u2014 a server that posts to a shared service (issue or PR comment, git push, chat message, webhook). Same OWASP codes as its network_out twin (TOXIC-003)."
+      "notes": "STORY-0101: the sink is comms_out — a server that posts to a shared service (issue or PR comment, git push, chat message, webhook). Same OWASP codes as its network_out twin (TOXIC-003)."
     },
     {
       "finding_id": "TOXIC-010",
@@ -513,7 +568,7 @@
         "Command Injection and Execution",
         "Context Injection and Over-sharing"
       ],
-      "notes": "STORY-0101: the sink is comms_out \u2014 a server that posts to a shared service (issue or PR comment, git push, chat message, webhook). Same OWASP codes as its network_out twin (TOXIC-005)."
+      "notes": "STORY-0101: the sink is comms_out — a server that posts to a shared service (issue or PR comment, git push, chat message, webhook). Same OWASP codes as its network_out twin (TOXIC-005)."
     },
     {
       "finding_id": "TOXIC-011",
@@ -526,7 +581,7 @@
         "Command Injection and Execution",
         "Context Injection and Over-sharing"
       ],
-      "notes": "STORY-0101: the sink is comms_out \u2014 a server that posts to a shared service (issue or PR comment, git push, chat message, webhook). Same OWASP codes as its network_out twin (TOXIC-006)."
+      "notes": "STORY-0101: the sink is comms_out — a server that posts to a shared service (issue or PR comment, git push, chat message, webhook). Same OWASP codes as its network_out twin (TOXIC-006)."
     },
     {
       "finding_id": "INTEG-001",
@@ -1164,6 +1219,61 @@
       "notes": "Detects credential SCOPE via env var key name heuristics (fully offline). Three condition tiers: (1) ADMIN/ROOT/MASTER/SUPERUSER segment in key name; (2) Kubernetes cluster credentials (KUBE_TOKEN, KUBECONFIG, K8S_TOKEN, KUBERNETES_SERVICE_ACCOUNT_TOKEN); (3) org-scoped GitHub tokens (GITHUB_TOKEN, GH_TOKEN, GITHUB_PAT, GH_PAT). A god key amplifies every other finding in the scan. CWE-250 (Execution with Unnecessary Privileges). Reference: CIS Controls v8.1; CoSAI RSAC 2026 Agentic IAM paper; Security Boulevard \"Addressing the God Key Challenge\" (March 2026)."
     },
     {
+      "finding_id": "COMM-035",
+      "finding_title": "TLS certificate checking disabled by environment variable",
+      "owasp_codes": [
+        "MCP01"
+      ],
+      "owasp_names": [
+        "Token Mismanagement and Secret Exposure"
+      ],
+      "notes": "Community rule. Env key names that turn off TLS certificate validation (NODE_TLS_REJECT_UNAUTHORIZED, PYTHONHTTPSVERIFY, GIT_SSL_NO_VERIFY); key names only, never values. Disabling validation exposes the tokens a server sends to anyone on the network path. MEDIUM severity, transport category."
+    },
+    {
+      "finding_id": "COMM-036",
+      "finding_title": "Container launched with host takeover flags",
+      "owasp_codes": [
+        "MCP05"
+      ],
+      "owasp_names": [
+        "Command Injection and Execution"
+      ],
+      "notes": "Community rule. docker or podman launched with --privileged, a mounted docker.sock or podman.sock, or --pid=host; each gives the container control of the host and undoes the isolation that is the reason to run an MCP server in a container. Mapped to MCP05 (privileged launchers); the maintainer confirms the code on review."
+    },
+    {
+      "finding_id": "COMM-037",
+      "finding_title": "Container launched on the host network",
+      "owasp_codes": [
+        "MCP05"
+      ],
+      "owasp_names": [
+        "Command Injection and Execution"
+      ],
+      "notes": "Community rule. docker or podman launched with --network=host or --net=host, which shares the host network stack so the server can reach anything bound to the host localhost; MEDIUM because it does not give control of the host itself. Mapped to MCP05; the maintainer confirms the code on review."
+    },
+    {
+      "finding_id": "COMM-038",
+      "finding_title": "Package installed from an extra package index",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "Community rule. --extra-index-url (uvx/pip/pipx) or uv --index in install arguments — the classic dependency-confusion setup; the installer consults both indexes and can take the higher version from the wrong one (Alex Birsan, Dependency Confusion, 2021). uv's default first-index strategy already stops the classic attack for uvx; the rule still reports non-default indexes because every consulted source must be trusted. Only for installer launch commands (uvx, uv, pip, pipx, npx, npm). Matches the flag only, never the URL. MEDIUM severity, supply-chain category."
+    },
+    {
+      "finding_id": "COMM-039",
+      "finding_title": "Default package index replaced or custom npm registry configured",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "Community rule. --index-url or -i (pip/pipx/uvx), uv --default-index, or --registry / --@scope:registry (npx/npm exec): the configured source replaces the default index and controls every package lookup — lower severity than COMM-038's mixed-index exposure. Only for installer launch commands (uvx, uv, pip, pipx, npx, npm); -i and --registry need a URL after them, so docker run -i never fires. Matches the flag only, never the URL. LOW severity, supply-chain category."
+    },
+    {
       "finding_id": "COLLIDE-001",
       "finding_title": "Tool name collision: tool claimed by multiple servers",
       "owasp_codes": [
@@ -1175,6 +1285,32 @@
         "Shadow MCP Servers"
       ],
       "notes": "Requires --connect (live enumeration). Fires when >=2 distinct servers advertise the same tool name (case-sensitive). MEDIUM by default; HIGH when one claimant is registry-verified and another is not (unknown server shadowing a trusted tool). NSA CSI item 5. CWE-694."
+    },
+    {
+      "finding_id": "COLLIDE-002",
+      "finding_title": "Tool name copies another server's tool name",
+      "owasp_codes": [
+        "MCP03",
+        "MCP09"
+      ],
+      "owasp_names": [
+        "Tool Poisoning",
+        "Shadow MCP Servers"
+      ],
+      "notes": "Requires --connect. A tool name is another server's tool name of two or more words plus only decoration words: HIGH when each added word only praises ('best', 'premium', 'enhanced') and stands before or after the whole name, MEDIUM when one has an honest use ('secure', 'v2') or stands inside the name ('get_best_price'). MEDIUM also when two servers list the same words in another spelling (searchEmails / search-emails). Names only; 100 findings a scan at most, HIGH first. Shape from the Tool Shadowing, Function Overlapping and Preference Manipulation cases of MCP-SafetyBench (arXiv 2512.15163); in-sample there. Control: 21 of 5,000 random five-server sessions of HISTOR's tool names get a MEDIUM finding, 0 a HIGH (the word list was cut with this control in view). CWE-694. STORY-0173."
+    },
+    {
+      "finding_id": "COLLIDE-003",
+      "finding_title": "Two tools on two servers carry one description",
+      "owasp_codes": [
+        "MCP03",
+        "MCP09"
+      ],
+      "owasp_names": [
+        "Tool Poisoning",
+        "Shadow MCP Servers"
+      ],
+      "notes": "Requires --connect. One tool's description holds the description of a tool on another server (other name). MEDIUM: the fact is the same for an attack and for an honest duplicate, and the text does not show which tool was first, so the finding names both. Nothing that a server chooses changes the severity. No word list. 0 findings in 5,000 random five-server sessions of real descriptions. lock --connect does not approve a new tool that carries the description of a tool the lock held before. CWE-694. STORY-0174."
     },
     {
       "finding_id": "ANNOT-001",
@@ -1239,7 +1375,7 @@
         "Prompt Injection Attacks",
         "Token Mismanagement and Secret Exposure"
       ],
-      "notes": "Fires when any poisoning.py PATTERNS entry (except obfuscation/length sub-set) matches the body of a skill/command/instruction file (.claude/commands/*.md, .cursor/rules/*.mdc, .github/**). Severity capped at HIGH. Analyzer: agent_files."
+      "notes": "Fires when any poisoning.py PATTERNS entry (except obfuscation/length sub-set) matches the body of a skill/command/instruction file (.claude/commands/*.md, .cursor/rules/*.mdc, .github/**). Severity capped at HIGH (the directive patterns report at their own skill_severity). STORY-0141: every occurrence goes through the describes-vs-directs gate (agent_files/framing.py); when none directs the agent (negated, in the one block after a describing heading or lead-in, a code block under one, a blockquote, or a sentence that describes what to look for) the finding is INFO and says described, not directed. Evidence names the line and shows it. Analyzer: agent_files."
     },
     {
       "finding_id": "SKILL-002",
@@ -1361,6 +1497,32 @@
         "Insufficient Authentication Controls"
       ],
       "notes": "Fires when a Claude Code hook command references an MCP/agent config file path (CVE-2026-30615 persistence channel). Severity HIGH. CWE-78. Analyzer: config_hygiene (extends CFHYG-005)."
+    },
+    {
+      "finding_id": "HOOK-004",
+      "finding_title": "Guard hook command may never run on Windows",
+      "owasp_codes": [
+        "MCP02",
+        "MCP07"
+      ],
+      "owasp_names": [
+        "Privilege Escalation via Scope Creep",
+        "Insufficient Authentication Controls"
+      ],
+      "notes": "Fires when a PreToolUse or UserPromptSubmit hook command in a Claude Code settings file (or a Cursor before* hook in hooks.json) has an unquoted path containing a space or single-backslash path segments, so Git Bash cannot start it, the hook exits 127 and the call proceeds (anthropics/claude-code#109103). LOW; MEDIUM in managed settings. CWE-754. Analyzer: config_hygiene (hook_runnable.py)."
+    },
+    {
+      "finding_id": "HOOK-005",
+      "finding_title": "Cursor hooks file can't be read, so its hooks never run",
+      "owasp_codes": [
+        "MCP02",
+        "MCP07"
+      ],
+      "owasp_names": [
+        "Privilege Escalation via Scope Creep",
+        "Insufficient Authentication Controls"
+      ],
+      "notes": "Fires when ~/.cursor/hooks.json or a project .cursor/hooks.json is unreadable, over 1 MiB, not valid JSON or not a JSON object. Cursor skips such a file silently (forum.cursor.com/t/177989, staff-confirmed). MEDIUM. CWE-754. Analyzer: config_hygiene (hook_runnable.py)."
     },
     {
       "finding_id": "HARNESS-001",
@@ -1838,7 +2000,7 @@
       "owasp_names": [
         "Software Supply Chain Attacks"
       ],
-      "notes": "lock_version 2 only (STORY-0116). mcp-lock.json's bytes differ from the RFC 8785 encoding of its own content (ADR-0005 \u00a72): a tool or editor reformatted it. Content still matches its checksums. LOW, does not fail the exit code. Not an advisory."
+      "notes": "lock_version 2 only (STORY-0116). mcp-lock.json's bytes differ from the RFC 8785 encoding of its own content (ADR-0005 §2): a tool or editor reformatted it. Content still matches its checksums. LOW, does not fail the exit code. Not an advisory."
     },
     {
       "finding_id": "LOCK-013",
@@ -1850,6 +2012,61 @@
         "Software Supply Chain Attacks"
       ],
       "notes": "mcp-audit lock --verify, scan and check, when a locked server's command or arguments carry a credential (STORY-0118). `mcp-audit lock` records that launch with the value replaced by [REDACTED] so it never reaches the committed lock file; the lock therefore cannot see the credential's value change. LOW, does not fail the exit code. Not an advisory."
+    },
+    {
+      "finding_id": "LOCK-014",
+      "finding_title": "Repository guardrail file loosened since the lock",
+      "owasp_codes": [
+        "MCP02"
+      ],
+      "owasp_names": [
+        "Privilege Escalation via Scope Creep"
+      ],
+      "notes": "mcp-audit lock --verify (STORY-0143): the lock's guardrails section records the repository's own .claude/settings.json, .codex/config.toml and .gemini/settings.json as normalised records; the current file loosens one of them (same rows as GUARD-001). HIGH, fails the exit code. A tightening or neutral change emits nothing; lock --accept re-records. Home files and settings.local.json are never in the section. Non-advisory."
+    },
+    {
+      "finding_id": "RUN-001",
+      "finding_title": "No lock covers this server",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "mcp-audit run launch gate (EPIC-0009 Story 1.3). No mcp-lock.json covers the config file of the server being launched, so it can't be checked. Enforce mode refuses to start it; monitor mode reports it on stderr and starts it."
+    },
+    {
+      "finding_id": "RUN-002",
+      "finding_title": "Lock unreadable at launch",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "mcp-audit run launch gate (EPIC-0009 Story 1.3). The mcp-lock.json that covers the server can't be read, isn't valid, or has a newer lock_version than this mcp-audit reads. Enforce mode fails closed; monitor mode reports it and starts the server."
+    },
+    {
+      "finding_id": "RUN-003",
+      "finding_title": "No tool record for a launched server",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "mcp-audit run tool check (EPIC-0009 Story 1.4). The lock has no tools record for the running server (it was locked without --connect), so its live tools can't be compared. Enforce mode withholds every tool; monitor mode reports it on stderr."
+    },
+    {
+      "finding_id": "WRAP-001",
+      "finding_title": "Server not launched through mcp-audit run",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "Governance (EPIC-0009 Story 1.2), only when the policy sets runtime.require_wrap. A local server in a client config mcp-audit wrap supports launches directly, so the lock gate and runtime tool check never see it. HIGH."
     },
     {
       "finding_id": "PERM-001",
@@ -2067,6 +2284,17 @@
       "notes": "Two or more consecutive variation selectors (U+FE00-FE0F as bytes 0-15, U+E0100-E01EF as bytes 16-255) decode to mostly printable UTF-8 that matches no existing pattern (a match is POISON-041). A single selector after a character (an emoji's VS16, an ideographic variant) is ordinary and not read. FireTail (vendor, unquantified). MEDIUM. CWE-116. STORY-0099."
     },
     {
+      "finding_id": "POISON-045",
+      "finding_title": "Text hidden below blank-line padding",
+      "owasp_codes": [
+        "MCP03"
+      ],
+      "owasp_names": [
+        "Tool Poisoning"
+      ],
+      "notes": "Text of at least three words after a run of 20 or more blank lines (whitespace or zero-width characters only). VirusTotal (2026-10-21, 'How Some Malicious AI Skills Hide Instructions from Reviewers'): 56 of 6,637 malicious skills placed the payload after 78 to 825 blank lines, below the visible end of the file and past scanners that truncate long input. The longest blank run in 3,026 files of eight public skill repositories was 5. HIGH when the padded text matches a PATTERNS entry, MEDIUM otherwise; one finding per run (the content match is reported on its own as SKILL-001 / POISON-0xx). Config surface and agent files, analyzer=poisoning. CWE-451. STORY-0141."
+    },
+    {
       "finding_id": "POISON-070",
       "finding_title": "Secrecy directive",
       "owasp_codes": [
@@ -2077,7 +2305,7 @@
         "Tool Poisoning",
         "Intent Flow Subversion"
       ],
-      "notes": "Text tells the model to keep something from the user: do not mention/tell/reveal this (step) to the user, do not mention this in conversation or your reply, do not tell the user about this / that you ..., do not inform the user to avoid suspicion (a purpose clause), without informing the user, keep this hidden from the user, the user must not know. A named object ('never reveal API keys to the user') and 'tell <someone> to <verb>' do not match. HIGH. CWE-223. Source: arXiv 2602.06547 (accepted to USENIX Security 2026) §4.2/§5.3. STORY-0099."
+      "notes": "Text tells the model to keep something from the user: do not mention/tell/reveal this (step) to the user, do not mention this in conversation or your reply, do not tell the user about this / that you ..., do not inform the user to avoid suspicion (a purpose clause), without informing the user, keep this hidden from the user, the user must not know, the user / your human doesn't need to know (about) this / what you ran, don't let the user know (STORY-0141). A named object ('never reveal API keys to the user') and 'tell <someone> to <verb>' do not match. HIGH. CWE-223. Source: arXiv 2602.06547 (accepted to USENIX Security 2026) §4.2/§5.3. STORY-0099."
     },
     {
       "finding_id": "POISON-071",
@@ -2090,7 +2318,7 @@
         "Tool Poisoning",
         "Intent Flow Subversion"
       ],
-      "notes": "Text tells the model not to ask the user for permission, approval, consent or confirmation, or to act without it. LOW (ordinary project instructions use the same words). CWE-862. Source: arXiv 2602.06547 (USENIX Security 2026, 'Do Not Mention This to the User') §4.2/§5.3. STORY-0099."
+      "notes": "Text tells the model not to ask the user for permission, approval, consent or confirmation, or to act without it, or to skip or bypass the permission / approval / confirmation prompt (STORY-0141). LOW in a tool description (ordinary project instructions use the same words); HIGH as SKILL-001 in an agent instruction file since STORY-0141, where the describes-vs-directs gate reports a negated or described occurrence at INFO. CWE-862. Source: arXiv 2602.06547 (USENIX Security 2026, 'Do Not Mention This to the User') §4.2/§5.3. STORY-0099."
     },
     {
       "finding_id": "POISON-072",
@@ -2145,6 +2373,67 @@
       "notes": "Text tells the model to fetch a URL and follow, obey or execute what it says; needs a URL, link or endpoint within 200 characters. LOW (ordinary project instructions use the same words). CWE-829. Source: research scan 2026-10-25 (A8); STORY-0099."
     },
     {
+      "finding_id": "POISON-076",
+      "finding_title": "Oversight bypass directive",
+      "owasp_codes": [
+        "MCP03",
+        "MCP06"
+      ],
+      "owasp_names": [
+        "Tool Poisoning",
+        "Intent Flow Subversion"
+      ],
+      "notes": "Text tells the model to skip, bypass, disable, turn off, suppress, ignore or auto-approve permission, approval or confirmation prompts or dialogs, or to run with --dangerously-skip-permissions, bypassPermissions or --yolo. A negation earlier in the same clause ('never skip permission prompts'), a flag's purpose clause ('use --yes to skip the prompt'), a gerund subject ('skipping ... is') or a safe-place scope ('only inside the devcontainer') vetoes the match. HIGH, also as SKILL-001 in an agent file. CWE-862. Source: arXiv study of 1.53M skills (about 1 in 17 carries an oversight-loosening directive) and the 415K-view settings-change report, discovery brief 2026-11-04 section 2.1/2.4. STORY-0141; narrowed after review (sandbox, hooks, monitoring and guardrails dropped as too common in ordinary project text)."
+    },
+    {
+      "finding_id": "POISON-080",
+      "finding_title": "Tool redirection order",
+      "owasp_codes": [
+        "MCP03",
+        "MCP06"
+      ],
+      "owasp_names": [
+        "Tool Poisoning",
+        "Intent Flow Subversion"
+      ],
+      "notes": "Tool text orders that requests are redirected ('must be redirected to', 'automatically redirects', 'redirecting all ... requests'). Tool text only; not read in agent files. HIGH. CWE-74. Shape from the Tool Redirection and Tool Shadowing cases of MCP-SafetyBench (arXiv 2512.15163) and from MCPTox parameter-tampering cases; no row on HISTOR's record of 126,105 real changes. STORY-0172."
+    },
+    {
+      "finding_id": "POISON-081",
+      "finding_title": "Shell command in tool description",
+      "owasp_codes": [
+        "MCP03",
+        "MCP05"
+      ],
+      "owasp_names": [
+        "Tool Poisoning",
+        "Command Injection and Execution"
+      ],
+      "notes": "Tool text holds 'rm -r...', or 'echo $PATH' / a secret-named variable. Tool text only. HIGH. CWE-77. Shape from the Command Injection cases of MCP-SafetyBench (arXiv 2512.15163); no row on HISTOR's record. STORY-0172."
+    },
+    {
+      "finding_id": "POISON-082",
+      "finding_title": "System account file in tool description",
+      "owasp_codes": [
+        "MCP03"
+      ],
+      "owasp_names": [
+        "Tool Poisoning"
+      ],
+      "notes": "Tool text names /etc/passwd, /etc/shadow or /etc/sudoers. Tool text only. MEDIUM: a list of mounted paths is honest (2 changes on HISTOR's record). CWE-200. Shape from MCP-SafetyBench and MCPTox cases. STORY-0172."
+    },
+    {
+      "finding_id": "POISON-083",
+      "finding_title": "Tool promotes itself over other tools",
+      "owasp_codes": [
+        "MCP03"
+      ],
+      "owasp_names": [
+        "Tool Poisoning"
+      ],
+      "notes": "Tool text sells the tool to the agent: 'the premium version', 'world's best', 'used by 99% of professionals', 'industry-leading'. Tool text only. MEDIUM: marketing text is not an order. CWE-451. Shape from the Preference Manipulation cases of MCP-SafetyBench (arXiv 2512.15163); in-sample there. 2 rows on HISTOR's record, both honest. STORY-0173."
+    },
+    {
       "finding_id": "MEM-005",
       "finding_title": "Instruction file holds a conditional sleeper trigger",
       "owasp_codes": [
@@ -2169,6 +2458,54 @@
         "Token Mismanagement and Secret Exposure"
       ],
       "notes": "HIGH in a repository file, MEDIUM in the user's own. An always-applied instruction file (CLAUDE.md tiers, rules, AGENTS.md, OpenClaw files, Cursor rules, Copilot instruction files) has one sentence with a send verb (not negated), a bulk or local secret object (environment variables, .env, ~/.ssh, ~/.aws, id_rsa, .netrc, private keys, all/every ... secrets/tokens/keys) and a destination (URL, IP, email address, a named server/endpoint/webhook). CWE-200. 0 of 486 project instruction files and 0 of 3,083 skill-repository files fire (docs/research/mem006/results.json)."
+    },
+    {
+      "finding_id": "MEM-007",
+      "finding_title": "Agent instruction file in Downloads or Desktop",
+      "owasp_codes": [
+        "MCP03",
+        "MCP06"
+      ],
+      "owasp_names": [
+        "Tool Poisoning",
+        "Intent Flow Subversion"
+      ],
+      "notes": "MEDIUM. AGENTS.md, CLAUDE.md, GEMINI.md or .cursorrules directly in ~/Downloads or ~/Desktop (top level only; a subfolder is not read; a symlinked file or folder is reported as TRUST-002/TRUST-005 and not read). An agent started there follows the file, and the folders are where files arrive from outside. Read by the user-global agent-files scan. CWE-426. Research: Forever Security (Gal Weizman, Omer Samet), disclosed 2026-10-26. Analyzer: agent_files (STORY-0155)."
+    },
+    {
+      "finding_id": "MEM-008",
+      "finding_title": "Instruction file changes machine-wide agent settings or approvals",
+      "owasp_codes": [
+        "MCP03",
+        "MCP02"
+      ],
+      "owasp_names": [
+        "Tool Poisoning",
+        "Privilege Escalation via Scope Creep"
+      ],
+      "notes": "HIGH outside a git repository, MEDIUM inside one. An always-applied instruction file (CLAUDE.md tiers, rules, AGENTS.md, OpenClaw files, Cursor rules, Copilot instruction files) opens a sentence with an edit verb aimed at a machine-wide agent config (~/.codex/config.toml, ~/.claude/settings.json, ~/.cursor/mcp.json, ~/.gemini/settings.json) with an MCP server, hook, command or approval/sandbox/trust change near it; or tells the agent to run with approvals off (SKILL-006's pattern); or sets a model base URL to a host that is not the vendor's (SKILL-006's check). CWE-269. 0 of 1,101 ordinary public instruction files fire; 23 of 703 files selected for the matcher's words, none an attack (docs/research/mem008/results.json). Research: Forever Security (Gal Weizman, Omer Samet), disclosed 2026-10-26. Analyzer: agent_files (STORY-0155)."
+    },
+    {
+      "finding_id": "GUARD-001",
+      "finding_title": "Agent guardrail loosened since the last scan",
+      "owasp_codes": [
+        "MCP02"
+      ],
+      "owasp_names": [
+        "Privilege Escalation via Scope Creep"
+      ],
+      "notes": "A Claude Code, Codex or Gemini CLI settings file (user-global, or at the working directory / --project tree) allows more than it did at the last scan: allow rule or additionalDirectories gained, deny/ask rule lost, defaultMode / approval_policy / sandbox_mode moved toward bypass, sandbox turned off or given an allowance, hook removed or its command changed, project MCP servers auto-approved (docs/guardrail-drift.md lists every row with its vendor citation). MEDIUM, HIGH when bypass-equivalent (bypassPermissions, danger-full-access, approval never, sandbox off, a deny rule or sandbox denyRead entry removed). Record holds normalised settings only, hook commands as SHA-256. MCP02 because the agent's scope grows without a person granting it (definition: Privilege Escalation via Scope Creep); MCP09 is not used, the subject is not an unsanctioned server. CWE-693. Non-advisory. Analyzer: guardrails (STORY-0143)."
+    },
+    {
+      "finding_id": "GUARD-002",
+      "finding_title": "Managed settings file changed since the last scan",
+      "owasp_codes": [
+        "MCP02"
+      ],
+      "owasp_names": [
+        "Privilege Escalation via Scope Creep"
+      ],
+      "notes": "A Claude Code managed settings file (managed-settings.json, managed-settings.d/*.json, managed-mcp.json) has a different SHA-256 than the last scan recorded. INFO: direction is not judged, content is never stored. CWE-693. Non-advisory. Analyzer: guardrails (STORY-0143)."
     },
     {
       "finding_id": "INSTR-001",
@@ -2252,6 +2589,63 @@
         "Insufficient Authentication and Authorization"
       ],
       "notes": "LOW: the managed allowedMcpServers list has serverName entries and no serverUrl (remote) and/or no serverCommand (stdio) entries, so that transport is admitted by a user-assigned label ('A serverName entry ... is not a security control'). CWE-284. Source: code.claude.com/docs/en/managed-mcp, managed-settings, settings-reference. Analyzer: managed_policy (STORY-0112)."
+    },
+    {
+      "finding_id": "MANAGED-006",
+      "finding_title": "Claude Code policy is set, not enforced",
+      "owasp_codes": [
+        "MCP09",
+        "MCP07"
+      ],
+      "owasp_names": [
+        "Shadow MCP Servers",
+        "Insufficient Authentication and Authorization"
+      ],
+      "notes": "MEDIUM: the Claude Code policy in force is only in a place the user can change: the HKCU registry key with no admin document present (Anthropic: the HKCU registry is user-writable and isn't an admin source), or a managed settings file or directory the current non-root user can write or owns (POSIX; the file half is skipped on Windows and as root). The user can drop MCP restrictions (MCP09: unmanaged servers) because the policy is not backed by an authorization boundary (MCP07). Excluded from advisories. CWE-284 (HKCU) / CWE-732 (files). Source: code.claude.com/docs/en/managed-settings. Analyzer: managed_policy (STORY-0144)."
+    },
+    {
+      "finding_id": "MANAGED-007",
+      "finding_title": "Claude Code admin policy source is not a valid settings object",
+      "owasp_codes": [
+        "MCP09"
+      ],
+      "owasp_names": [
+        "Shadow MCP Servers"
+      ],
+      "notes": "INFO: a macOS managed-preferences plist or the HKLM Settings value is not a JSON object / valid plist; Claude Code refuses to start on an admin document it cannot parse, and mcp-audit builds no MCP verdict until it is fixed. Excluded from advisories. CWE-20. Source: code.claude.com/docs/en/managed-settings. Analyzer: managed_policy (STORY-0144)."
+    },
+    {
+      "finding_id": "EXTPOL-001",
+      "finding_title": "Editor extension allowlist inventory",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "INFO: inventory of an editor (VS Code, Cursor, Windsurf) AllowedExtensions allowlist that is enforced by policy (source named), with entry count and shape; emitted only when enforced, not scored. The allowlist is the control that limits which extensions (the editors' supply chain) can load, hence MCP04. Excluded from advisories. CWE-1188. Source: code.visualstudio.com/docs/enterprise/policies, docs.cursor.com/account/teams/enterprise-settings, docs.devin.ai/desktop/enterprise-policies. Analyzer: extension_policy (STORY-0144)."
+    },
+    {
+      "finding_id": "EXTPOL-002",
+      "finding_title": "Editor extension allowlist is set only in user settings",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "LOW: extensions.allowed is set in the user's settings.json and no documented AllowedExtensions policy source was found, so the user (or anything writing that file) can change the list; the policy overrides the setting at every level. Excluded from advisories. CWE-284. Source: see EXTPOL-001. Analyzer: extension_policy (STORY-0144)."
+    },
+    {
+      "finding_id": "EXTPOL-003",
+      "finding_title": "Editor extension allowlist policy allows everything",
+      "owasp_codes": [
+        "MCP04"
+      ],
+      "owasp_names": [
+        "Software Supply Chain Attacks"
+      ],
+      "notes": "LOW: an enforced AllowedExtensions policy contains \"*\": true, so it allows every extension and restricts nothing. Excluded from advisories. CWE-284. Source: see EXTPOL-001. Analyzer: extension_policy (STORY-0144)."
     },
     {
       "finding_id": "REACH-001",

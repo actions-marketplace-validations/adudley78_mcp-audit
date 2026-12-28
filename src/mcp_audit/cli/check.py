@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
 import typer
 from rich.console import Console
 
+from mcp_audit._fs import atomic_write
 from mcp_audit.cli import app, run_scan
 from mcp_audit.lock.auto_verify import auto_verify as _lock_auto_verify
 from mcp_audit.models import LockStatus, ScanResult, Severity
@@ -17,7 +17,7 @@ from mcp_audit.output.terminal import print_results
 from mcp_audit.registration import client as _reg_client
 from mcp_audit.registration import manager as _reg_manager
 from mcp_audit.scanner import apply_exploit_signals
-from mcp_audit.scoring import calculate_score
+from mcp_audit.scoring import INVENTORY_ONLY_IDS, calculate_score
 
 # Severity order for exit-code threshold check (descending priority).
 _SEVERITY_ORDER: list[Severity] = [
@@ -103,7 +103,7 @@ def check(
         False,
         "--verbose",
         "-v",
-        help="Show full scan output (equivalent to mcp-audit scan).",
+        help="Show full scan output (equivalent to credenzo scan).",
     ),
     json_flag: bool = typer.Option(  # noqa: B008
         False,
@@ -153,12 +153,21 @@ def check(
             "server, if one exists."
         ),
     ),
+    read_only: bool = typer.Option(  # noqa: B008
+        False,
+        "--read-only",
+        help=(
+            "Write nothing and send nothing: skip the drift records (rug-pull, "
+            "instruction-file and guardrail drift, which a check updates) and "
+            "the registration ping. `credenzo mcp` uses it."
+        ),
+    ),
 ) -> None:
     """One-command security verdict: grade, top findings, and fix hints.
 
     Runs a full scan internally and presents the result as a concise
     one-page verdict suitable for developers who are not security experts.
-    Use ``mcp-audit scan`` when you need full finding details, OWASP codes,
+    Use ``credenzo scan`` when you need full finding details, OWASP codes,
     attack paths, or SARIF output.
 
     A config file can be supplied either as a positional argument or via
@@ -200,7 +209,8 @@ def check(
     try:
         result = run_scan(
             extra_paths=extra_paths,
-            skip_rug_pull=False,
+            skip_rug_pull=read_only,
+            guardrail_drift=not read_only,
         )
     except Exception as exc:  # noqa: BLE001
         con.print(f"[red]Scan error:[/red] {exc}")
@@ -220,7 +230,7 @@ def check(
         result.clients_scanned == 0
         and result.servers_found == 0
         and not extra_paths
-        and not result.findings
+        and not [f for f in result.findings if f.id not in INVENTORY_ONLY_IDS]
     ):
         if json_flag:
             # Still one JSON document on stdout (zero servers), as scan does.
@@ -229,7 +239,7 @@ def check(
             con.print()
         con.print(
             "No MCP config files found on this machine. "
-            "Run [bold]mcp-audit discover[/bold] to see where mcp-audit looks."
+            "Run [bold]credenzo discover[/bold] to see where Credenzo looks."
         )
         raise typer.Exit(0)
 
@@ -245,26 +255,26 @@ def check(
             )
             raise typer.Exit(2)
         _write_pdf_report(result, output_file, org, con)
-        _maybe_ping(grade, con)
+        _maybe_ping(grade, con, read_only=read_only)
         raise typer.Exit(_exit_code(result))
 
     # ── JSON output ───────────────────────────────────────────────────────────
     if json_flag:
         _write_json(result)
         # stdout is the JSON document; a ping-failure line must not follow it.
-        _maybe_ping(grade, con)
+        _maybe_ping(grade, con, read_only=read_only)
         raise typer.Exit(_exit_code(result))
 
     # ── Verbose output ────────────────────────────────────────────────────────
     if verbose:
         print_results(result, console=console)
-        _maybe_ping(grade, console)
+        _maybe_ping(grade, console, read_only=read_only)
         raise typer.Exit(_exit_code(result))
 
     # ── One-page verdict ──────────────────────────────────────────────────────
     reg_config = _reg_manager.load_registration()
     print_check_results(result, console=console, registration=reg_config)
-    _maybe_ping(grade, console)
+    _maybe_ping(grade, console, read_only=read_only)
 
     # ── Optional post-scan registration prompt ────────────────────────────────
     if register_flag and reg_config is None:
@@ -284,8 +294,13 @@ def _write_json(result: ScanResult) -> None:
     sys.stdout.write("\n")
 
 
-def _maybe_ping(grade: str, console: Console) -> None:
-    """Fire an anonymous ping if the user is registered; log dim warning on failure."""
+def _maybe_ping(grade: str, console: Console, *, read_only: bool = False) -> None:
+    """Fire an anonymous ping if the user is registered; log dim warning on failure.
+
+    ``read_only`` (``check --read-only``) sends nothing.
+    """
+    if read_only:
+        return
     config = _reg_manager.load_registration()
     if config is None:
         return
@@ -323,7 +338,7 @@ def _write_pdf_report(
 
     Resolves the output path (defaulting to ``mcp-audit-report-<date>.pdf``
     in the current working directory), creates parent directories, and writes
-    the PDF with 0o644 permissions.
+    the PDF owner-only (0o600), atomically.
 
     Args:
         result: Completed scan result.
@@ -351,11 +366,7 @@ def _write_pdf_report(
         console.print(f"[red]PDF generation error:[/red] {exc}")
         raise typer.Exit(2) from None
 
-    fd = os.open(str(output_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-    try:
-        os.write(fd, pdf_bytes)
-    finally:
-        os.close(fd)
+    atomic_write(output_file, pdf_bytes)  # owner-only, like reach --report pdf
 
     console.print(f"[green]PDF report written:[/green] {output_file}")
     console.print(f"[dim]Organisation: {org_name}[/dim]")

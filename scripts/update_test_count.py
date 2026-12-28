@@ -19,10 +19,10 @@ Canonical sources of truth:
 - Analyzer count:   concrete ``BaseAnalyzer`` subclasses in ``src/mcp_audit/analyzers/``
   (i.e. ``class XxxAnalyzer(BaseAnalyzer)`` in any file except ``base.py``)
 - Release pin:      ``[project].version`` in ``pyproject.toml``, written as
-  ``v<version>`` into every ``uses: adudley78/mcp-audit[/setup-action]@`` ref
+  ``v<version>`` into every ``uses: adudley78/credenzo[/setup-action|/team]@`` ref
   and pinned ``version:`` input in README.md and the Action docs, every
   pre-commit ``rev:`` for this repo in README.md, docs/ and
-  examples/pre-commit/, and ``mcp-audit-scanner==<version>`` in
+  examples/pre-commit/, and ``credenzo==<version>`` in
   docs/enterprise-deployment.md. A
   release PR bumps the version, so CI's ``--check`` fails until the same PR
   updates the pins; the examples can never point at a tag older than the
@@ -73,24 +73,24 @@ ROOT = Path(__file__).resolve().parent.parent
 # set of kwargs — only the relevant ones are substituted.
 # ---------------------------------------------------------------------------
 _PRE_COMMIT_REV_PATTERN = (
-    r"(repo: https://github\.com/adudley78/mcp-audit[ \t]*\n[ \t]+rev: )"
+    r"(repo: https://github\.com/adudley78/credenzo[ \t]*\n[ \t]+rev: )"
     r"v\d+\.\d+\.\d+(?![\w.])"
 )
 
-# Action refs: ``uses: adudley78/mcp-audit[/setup-action]@main|vX.Y.Z``.
+# Action refs: ``uses: adudley78/credenzo[/setup-action|/team]@main|vX.Y.Z``.
 # Anchored on ``uses:`` so prose that cites a historical release ("added in
-# `adudley78/mcp-audit@v0.17.0`") is never rewritten. Group 1 keeps
+# `adudley78/credenzo@v0.17.0`") is never rewritten. Group 1 keeps
 # everything up to the ``@``. SHA pins (``@<40 hex>``) are deliberately not
 # matched: they cannot be resolved offline.
 _ACTION_REF_PATTERN = (
-    r"(uses:[ \t]*adudley78/mcp-audit(?:/setup-action)?@)"
+    r"(uses:[ \t]*adudley78/credenzo(?:/setup-action|/team)?@)"
     r"(?:main|v\d+\.\d+\.\d+)(?![\w.])"
 )
 # The action's ``version`` input (which binary it downloads; defaults to
 # ``latest``) in examples that pin it. Unquoted ``vX.Y.Z`` only; the
 # ``'latest'`` examples are left alone.
 _VERSION_INPUT_PATTERN = r"(\n[ \t]+version:[ \t]*)v\d+\.\d+\.\d+(?![\w.])"
-_PIP_PIN_PATTERN = r"(mcp-audit-scanner==)\d+\.\d+\.\d+(?![\w.])"
+_PIP_PIN_PATTERN = r"((?:mcp-audit-scanner|credenzo)==)\d+\.\d+\.\d+(?![\w.])"
 
 _PRE_COMMIT_PIN_FILES = (
     "README.md",
@@ -107,6 +107,7 @@ _ACTION_REF_DOCS = (
     "docs/snyk-integration.md",
     "docs/governance.md",
     "docs/docs-usage.md",
+    "docs/team.md",
 )
 _VERSION_INPUT_DOCS = (
     "README.md",
@@ -114,6 +115,27 @@ _VERSION_INPUT_DOCS = (
     "docs/docs-usage.md",
 )
 _PIP_PIN_DOCS = ("docs/enterprise-deployment.md",)
+# ``uvx credenzo@X.Y.Z mcp`` and the same pin as a JSON argument
+# (``"credenzo@X.Y.Z"`` or ``"credenzo==X.Y.Z"``) in the MCP server and plugin
+# examples. The look-behind keeps ``adudley78/credenzo@vX.Y.Z`` (an action ref)
+# out.
+_UVX_PIN_PATTERN = r"((?<![\w/.-])credenzo(?:@|==))\d+\.\d+\.\d+(?![\w.])"
+_UVX_PIN_FILES = (
+    "README.md",
+    "docs/mcp-server.md",
+    "packaging/credenzo/README.md",
+    "plugins/credenzo/.mcp.json",
+    "plugins/credenzo/README.md",
+    "plugins/credenzo/skills/credenzo/SKILL.md",
+)
+
+# ``"version": "X.Y.Z"`` in the MCP Registry listing (top level and the
+# package) and in the Claude Code plugin manifest.
+_JSON_VERSION_PATTERN = r'("version":[ \t]*")\d+\.\d+\.\d+(")'
+_JSON_VERSION_FILES = (
+    "server.json",
+    "plugins/credenzo/.claude-plugin/plugin.json",
+)
 
 _SUBSTITUTIONS: list[tuple[str, str, str]] = [
     # --- test count ---
@@ -161,6 +183,21 @@ _SUBSTITUTIONS: list[tuple[str, str, str]] = [
         "{community_count} bundled community rules total:"
         " {real_community_count} real detection rules"
         " (`COMM-001` through `COMM-{community_max_id:03d}`;",
+    ),
+    # --- real and enabled community rule counts (README.md, CLAUDE.md) ---
+    (
+        "README.md",
+        r"\(\d+ real rules \+ a contribution template\), available to every user"
+        r" with no gating — \d+ run by default and \d+ \(`STDIO-001`\)",
+        "({real_community_count} real rules + a contribution template), available"
+        " to every user with no gating — {enabled_community_count} run by default"
+        " and {disabled_community_count} (`STDIO-001`)",
+    ),
+    (
+        "CLAUDE.md",
+        r"\d+ of the \d+ real rules run by default",
+        "{enabled_community_count} of the {real_community_count} real rules"
+        " run by default",
     ),
     # --- registry entry count — "curated dataset of N known-legitimate MCP
     # servers" prose form (CLAUDE.md) ---
@@ -210,8 +247,15 @@ _SUBSTITUTIONS: list[tuple[str, str, str]] = [
         (rel, _PRE_COMMIT_REV_PATTERN, "\\g<1>{release_tag}")
         for rel in _PRE_COMMIT_PIN_FILES
     ),
-    # --- release pin — ``pip install mcp-audit-scanner==X.Y.Z`` examples.
+    # --- release pin — ``pip install credenzo==X.Y.Z`` examples.
     *((rel, _PIP_PIN_PATTERN, "\\g<1>{release_version}") for rel in _PIP_PIN_DOCS),
+    # --- release pin — ``uvx credenzo@X.Y.Z`` (MCP server and plugin).
+    *((rel, _UVX_PIN_PATTERN, "\\g<1>{release_version}") for rel in _UVX_PIN_FILES),
+    # --- release pin — ``"version"`` in server.json and plugin.json.
+    *(
+        (rel, _JSON_VERSION_PATTERN, "\\g<1>{release_version}\\g<2>")
+        for rel in _JSON_VERSION_FILES
+    ),
 ]
 
 
@@ -338,6 +382,25 @@ def _collect_real_community_rule_count(community_dir: Path | None = None) -> int
     return sum(1 for p in community_dir.glob("*.yml") if p.name != "TEMPLATE.yml")
 
 
+def _collect_enabled_community_rule_count(community_dir: Path | None = None) -> int:
+    """Return how many real community rules run by default (``enabled`` not false).
+
+    README.md and CLAUDE.md once said "39 real rules ... 38 run by default"
+    while the directory held 41 real rules, 40 of them enabled: nothing
+    derived those two numbers.
+    """
+    if community_dir is None:
+        community_dir = ROOT / "rules" / "community"
+    count = 0
+    for path in community_dir.glob("*.yml"):
+        if path.name == "TEMPLATE.yml":
+            continue
+        rule = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if rule.get("enabled", True) is not False:
+            count += 1
+    return count
+
+
 def _collect_registry_entry_count(registry_path: Path | None = None) -> int:
     """Return the ``entry_count`` field from ``registry/known-servers.json``.
 
@@ -414,6 +477,7 @@ def _apply(*, check_only: bool) -> int:
     community_count = _collect_community_rule_count()
     community_max_id = _collect_community_max_id()
     real_community_count = _collect_real_community_rule_count()
+    enabled_community_count = _collect_enabled_community_rule_count()
     registry_count = _collect_registry_entry_count()
     analyzer_count = _collect_analyzer_count()
     release_version = _collect_release_version()
@@ -438,6 +502,8 @@ def _apply(*, check_only: bool) -> int:
         "community_count": community_count,
         "community_max_id": community_max_id,
         "real_community_count": real_community_count,
+        "enabled_community_count": enabled_community_count,
+        "disabled_community_count": real_community_count - enabled_community_count,
         "registry_count": registry_count,
         "analyzer_count": analyzer_count,
         "release_tag": release_tag,

@@ -8,9 +8,12 @@ from typing import TYPE_CHECKING
 
 from platformdirs import user_config_dir
 
+from mcp_audit import guardrails as _guardrails
 from mcp_audit.agent_files import drift as _drift
 from mcp_audit.agent_files import skill_package as _skill_package
 from mcp_audit.analyzers import git_exec as _git_exec
+from mcp_audit.analyzers import rule_secret_history as _rule_secret_history
+from mcp_audit.analyzers import shipped_settings as _shipped_settings
 from mcp_audit.analyzers.attack_paths import summarize_attack_paths
 from mcp_audit.analyzers.auth import AuthAnalyzer
 from mcp_audit.analyzers.base import BaseAnalyzer
@@ -118,7 +121,7 @@ def _analyzer_crash_finding(
         evidence=f"{type(exc).__name__}: {exc}",
         remediation=(
             "Manually inspect this server configuration. Report this error "
-            "to the mcp-audit maintainers if it persists."
+            "to the Credenzo maintainers if it persists."
         ),
         finding_path=str(server.config_path),
     )
@@ -208,7 +211,7 @@ def apply_exploit_signals(result: ScanResult, index: object | None = None) -> No
     """
     from mcp_audit.exploit import signals  # noqa: PLC0415
 
-    if not any(f.cve for f in result.findings):
+    if not any(signals.own_cves(f) for f in result.findings):
         result.exploit_data = None
         return
     idx = index if index is not None else signals.load()
@@ -232,6 +235,7 @@ def _run_static_pipeline(
     scoring_weights: ScoringWeights | None = None,
     scoring_weights_source: str = "default",
     instruction_files: list[_drift.InstructionFile] | None = None,
+    guardrail_files: list[_guardrails.GuardrailFile] | None = None,
 ) -> ScanResult:
     """Run the canonical static analysis pipeline against parsed servers.
 
@@ -276,6 +280,12 @@ def _run_static_pipeline(
        a change brought a MEDIUM+ finding.  Skipped with ``skip_rug_pull`` or
        when *instruction_files* is ``None``; the record sits beside the
        rug-pull state (:func:`~mcp_audit.agent_files.drift.state_path_for`).
+    5c2. Guardrail drift (GUARD-001/002, STORY-0143):
+       :func:`~mcp_audit.guardrails.guardrail_drift_findings` over
+       *guardrail_files* (a default scan's user-global and cwd-root agent
+       settings files plus managed settings hashes), right after 5c, with the
+       same skip rules; the record sits beside the rug-pull state
+       (:func:`~mcp_audit.guardrails.state_path_for`).
     5d. Exploit signals (STORY-0124): :func:`apply_exploit_signals` adds KEV,
        EPSS and public-PoC data to CVE findings before scoring.
     6. :func:`~mcp_audit.scoring.calculate_score` over the final finding list.
@@ -307,6 +317,8 @@ def _run_static_pipeline(
             Callers should pass ``"policy:<abs-path>"`` when custom weights are active.
         instruction_files: Instruction files to check for drift (step 5c);
             ``None`` skips the step.
+        guardrail_files: Agent settings files to check for guardrail drift
+            (step 5c2); ``None`` skips the step.
 
     Returns:
         The same :class:`~mcp_audit.models.ScanResult` passed in, now
@@ -415,6 +427,17 @@ def _run_static_pipeline(
             )
         )
 
+    # ── 5c2. Guardrail drift (GUARD-001/002, STORY-0143) ─────────────────────
+    # Same skip rules as 5c; never raises.
+    if guardrail_files is not None and not skip_rug_pull:
+        result.findings.extend(
+            _guardrails.guardrail_drift_findings(
+                guardrail_files,
+                _guardrails.state_path_for(state_path),
+                result.errors,
+            )
+        )
+
     # ── 5d. Exploit signals (KEV / EPSS / public PoC) on CVE findings ─────────
     apply_exploit_signals(result)
 
@@ -496,6 +519,28 @@ def _default_instruction_files(
     if extra_paths or skip_rug_pull:
         return None
     return _drift.instruction_files(Path.cwd(), errors)
+
+
+def _default_guardrail_files(
+    extra_paths: list[Path] | None,
+    skip_rug_pull: bool,
+    errors: list[str],
+    enabled: bool = True,
+) -> list[_guardrails.GuardrailFile] | None:
+    """Settings files whose guardrail drift a default scan checks (STORY-0143).
+
+    ``None`` (no check) for an explicit path and for ``pin``/``diff``, like
+    :func:`_default_instruction_files`.  Also ``None`` unless *enabled*: only
+    commands that show findings (``scan``, ``check``, ``watch``) run the step,
+    so a command that discards them never consumes a loosening.  Never raises.
+    """
+    if not enabled or extra_paths or skip_rug_pull:
+        return None
+    try:
+        return _guardrails.guardrail_files(Path.cwd(), errors)
+    except Exception as exc:  # noqa: BLE001 — a scan must never fail over this
+        errors.append(f"guardrail drift failed: {type(exc).__name__}")
+        return None
 
 
 def _cwd_instruction_reach_findings(errors: list[str]) -> list[Finding]:
@@ -585,6 +630,21 @@ def _discover_and_parse(
             result.findings.extend(_git_exec.scan_cwd_repository())
         except Exception as e:  # noqa: BLE001
             result.errors.append(f"git config check error: {type(e).__name__}: {e}")
+        # Secrets in permission rules that git history still holds (CRED-005,
+        # STORY-0153): reads git's object files, never runs git; never raises.
+        try:
+            cwd = Path.cwd()
+        except OSError:
+            cwd = None
+        if cwd is not None:
+            result.findings.extend(
+                _rule_secret_history.scan_repository_history(cwd, result.errors)
+            )
+            # Settings files a Dockerfile or npm package ships (CRED-006,
+            # STORY-0157): reads files only; never raises.
+            result.findings.extend(
+                _shipped_settings.scan_cwd_repository(cwd, result.errors)
+            )
 
     if include_plugins and not extra_paths:
         from mcp_audit.plugins import analyzer as _plugin_analyzer  # noqa: PLC0415
@@ -706,12 +766,31 @@ def _discover_and_parse(
                 all_servers, configs, Path.cwd(), result.errors
             )
         )
+        # Guard hooks that will never run (STORY-0156): HOOK-004 in managed
+        # settings (MEDIUM), and Cursor hooks.json files (HOOK-001/002/004/005).
+        # Command strings only; never runs a hook.  Never raises.
+        from mcp_audit.analyzers import hook_runnable as _hook_runnable  # noqa: PLC0415
+
+        result.findings.extend(_hook_runnable.managed_hook_findings(result.errors))
+        result.findings.extend(_hook_runnable.cursor_hook_findings(result.errors))
         # Credential files a Claude Code session can read without asking
         # (STORY-0114, REACH-001..003): stat() and settings JSON only; no
         # credential store is ever opened.  Never raises.
         from mcp_audit.analyzers import secret_reach as _secret_reach  # noqa: PLC0415
 
         result.findings.extend(_secret_reach.secret_reach_findings(result.errors))
+        # Known-malicious packages npx downloaded (STORY-0158, SC-011): reads
+        # name and version from package.json files in the npm cache's _npx
+        # folder; exact-name match against the SC-008 mirror.  Never raises.
+        from mcp_audit.analyzers import npx_cache as _npx_cache  # noqa: PLC0415
+
+        result.findings.extend(_npx_cache.npx_cache_findings(result.errors))
+        # Editor extension allowlists (STORY-0144, EXTPOL-001..003): is the
+        # AllowedExtensions policy enforced, or only a user setting?  Reads the
+        # vendors' documented policy locations; read-only, never raises.
+        from mcp_audit.extensions import policy as _ext_policy  # noqa: PLC0415
+
+        result.findings.extend(_ext_policy.extension_policy_findings(result.errors))
 
     result.servers_found = len(all_servers)
     result.servers = all_servers
@@ -730,6 +809,7 @@ async def run_scan_async(
     scoring_weights: ScoringWeights | None = None,
     scoring_weights_source: str = "default",
     include_plugins: bool = True,
+    guardrail_drift: bool = False,
 ) -> ScanResult:
     """Async scan entrypoint with optional live server enumeration.
 
@@ -746,7 +826,7 @@ async def run_scan_async(
 
     Requires the ``mcp`` optional dependency when *connect* is ``True``::
 
-        pip install 'mcp-audit-scanner[mcp]'
+        pip install 'credenzo[mcp]'
 
     Args:
         extra_paths: Additional config paths to scan.
@@ -767,6 +847,9 @@ async def run_scan_async(
             servers.  Never stored or logged.
         scoring_weights: Optional custom scoring weights from a governance policy.
         scoring_weights_source: Audit label for ``ScanScore.weights_source``.
+        guardrail_drift: Run pipeline step 5c2 (GUARD-001/002).  Off by default:
+            the step updates its record, so only a command that shows the
+            findings (``scan``, ``check``, ``watch``) may run it.
 
     Returns:
         :class:`~mcp_audit.models.ScanResult` with all findings.
@@ -841,7 +924,10 @@ async def run_scan_async(
         # Requires at least two successfully connected servers to compare.
         if len(connect_pairs) >= 2:
             from mcp_audit.analyzers.collision import (  # noqa: PLC0415
+                MAX_NAME_COPY_FINDINGS,
+                detect_description_copies,
                 detect_tool_collisions,
+                detect_tool_name_squats,
             )
 
             try:
@@ -852,6 +938,27 @@ async def run_scan_async(
                 )
             except Exception as e:  # noqa: BLE001
                 result.errors.append(f"collision error: {e}")
+            # COLLIDE-002 (STORY-0173): a tool named after another server's
+            # tool ("best_get_stock_info", "searchEmails" / "search-emails").
+            try:
+                copies = detect_tool_name_squats(connect_pairs)
+                result.findings.extend(copies)
+                if len(copies) >= MAX_NAME_COPY_FINDINGS:
+                    result.errors.append(
+                        "COLLIDE-002: more tool-name copies than"
+                        f" {MAX_NAME_COPY_FINDINGS}; the rest are not listed"
+                    )
+            except Exception as e:  # noqa: BLE001
+                result.errors.append(f"tool-name copy check error: {e}")
+
+            # COLLIDE-003 (STORY-0174): a tool that carries another server's
+            # tool description under another name.
+            try:
+                result.findings.extend(
+                    detect_description_copies(connect_pairs, errors=result.errors)
+                )
+            except Exception as e:  # noqa: BLE001
+                result.errors.append(f"description copy check error: {e}")
 
         # ── Cross-tool delegation (DELEG-001..003, STORY-0100) ───────────────
         # Reads the same enumerations: descriptions that steer the agent to
@@ -904,6 +1011,9 @@ async def run_scan_async(
         instruction_files=_default_instruction_files(
             extra_paths, skip_rug_pull, result.errors
         ),
+        guardrail_files=_default_guardrail_files(
+            extra_paths, skip_rug_pull, result.errors, guardrail_drift
+        ),
     )
 
 
@@ -919,6 +1029,7 @@ def run_scan(
     scoring_weights: ScoringWeights | None = None,
     scoring_weights_source: str = "default",
     include_plugins: bool = True,
+    guardrail_drift: bool = False,
 ) -> ScanResult:
     """Run a complete scan: discover configs, parse them, analyze, return results.
 
@@ -952,6 +1063,9 @@ def run_scan(
             servers.  Never stored or logged.
         scoring_weights: Optional custom scoring weights from a governance policy.
         scoring_weights_source: Audit label for ``ScanScore.weights_source``.
+        guardrail_drift: Run pipeline step 5c2 (GUARD-001/002).  Off by default:
+            the step updates its record, so only a command that shows the
+            findings (``scan``, ``check``, ``watch``) may run it.
 
     Returns:
         :class:`~mcp_audit.models.ScanResult` with all findings.
@@ -976,6 +1090,7 @@ def run_scan(
                 scoring_weights=scoring_weights,
                 scoring_weights_source=scoring_weights_source,
                 include_plugins=include_plugins,
+                guardrail_drift=guardrail_drift,
             )
         )
 
@@ -999,5 +1114,8 @@ def run_scan(
         scoring_weights_source=scoring_weights_source,
         instruction_files=_default_instruction_files(
             extra_paths, skip_rug_pull, result.errors
+        ),
+        guardrail_files=_default_guardrail_files(
+            extra_paths, skip_rug_pull, result.errors, guardrail_drift
         ),
     )

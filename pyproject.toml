@@ -9,8 +9,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-audit-scanner"
-version = "0.25.1"
-description = "Privacy-first security scanner for MCP server configurations"
+version = "0.38.1"
+description = "Credenzo (formerly mcp-audit): privacy-first security scanner for MCP server configurations"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.11"
@@ -46,7 +46,7 @@ dependencies = [
     "rich>=13.0,<16.0",
     "pydantic>=2.0,<3.0",
     "pyyaml>=6.0,<7.0",
-    "watchdog>=4.0,<7.0",
+    "watchdog>=4.0,<8.0",
     "packaging>=21.0",
     "platformdirs>=3.0",
     "reportlab>=4.5.1",
@@ -62,7 +62,7 @@ attestation = [
     # parsing of Fulcio signing certificates; sigstore pulls it in transitively,
     # but we pin an explicit range here so future sigstore upgrades cannot
     # silently widen it.
-    "cryptography>=46.0.6,<51.0",
+    "cryptography>=46.0.6,<52.0",
     "sigstore>=4.2.0,<5.0",
 ]
 dev = [
@@ -95,14 +95,15 @@ sbom = [
 ]
 
 [project.scripts]
-mcp-audit = "mcp_audit.cli:app"
+mcp-audit = "mcp_audit._entry:main"
+credenzo = "mcp_audit._entry:main"
 
 [project.urls]
-Homepage = "https://github.com/adudley78/mcp-audit"
-Documentation = "https://github.com/adudley78/mcp-audit#readme"
-Repository = "https://github.com/adudley78/mcp-audit"
-Issues = "https://github.com/adudley78/mcp-audit/issues"
-Changelog = "https://github.com/adudley78/mcp-audit/blob/main/CHANGELOG.md"
+Homepage = "https://credenzo.io"
+Documentation = "https://github.com/adudley78/credenzo#readme"
+Repository = "https://github.com/adudley78/credenzo"
+Issues = "https://github.com/adudley78/credenzo/issues"
+Changelog = "https://github.com/adudley78/credenzo/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_audit"]

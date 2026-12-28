@@ -1,4 +1,4 @@
-"""Allowlist model and loader for ``mcp-audit shadow``.
+"""Allowlist model and loader for ``credenzo shadow``.
 
 An allowlist declares which MCP servers are *sanctioned* — i.e. explicitly
 approved by the operator.  Servers **not** in the allowlist are treated as
@@ -33,6 +33,7 @@ import yaml
 from platformdirs import user_config_dir
 from pydantic import BaseModel, Field
 
+from mcp_audit._paths import find_git_root as _find_git_root
 from mcp_audit.models import ServerConfig
 
 # ── Schema ────────────────────────────────────────────────────────────────────
@@ -69,18 +70,6 @@ class ShadowAllowlist(BaseModel):
 
 
 # ── Loading ───────────────────────────────────────────────────────────────────
-
-
-def _find_git_root(start: Path) -> Path | None:
-    """Walk parent directories until a ``.git`` entry is found."""
-    current = start.resolve()
-    while True:
-        if (current / ".git").exists():
-            return current
-        parent = current.parent
-        if parent == current:
-            return None
-        current = parent
 
 
 def _load_from_path(path: Path) -> ShadowAllowlist:

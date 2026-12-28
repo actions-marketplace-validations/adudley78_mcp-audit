@@ -1,6 +1,6 @@
 # mcp-audit + Snyk Code — parallel CI security scan
 #
-# Runs both Snyk Code (source-layer SAST) and mcp-audit (config-layer scan)
+# Runs both Snyk Code (source-layer SAST) and Credenzo (config-layer scan)
 # on every push and pull request.  Each tool writes a SARIF file; both are
 # uploaded to GitHub Code Scanning under separate category labels so findings
 # are cleanly partitioned in the Security tab.
@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Run mcp-audit
-        uses: adudley78/mcp-audit@32b648a33a7549e459c1a8bc42ba121079b11eca # v0.10.0
+        uses: adudley78/credenzo@bca84be668de8ca24cb9942691ceddc376fb6b63 # v0.37.0
         with:
           severity-threshold: high       # fail on HIGH+; use 'medium' to tighten
           sarif-output: mcp-audit.sarif
@@ -76,7 +76,7 @@ jobs:
   # Both jobs run in parallel.  The Security tab will show findings from both
   # tools under their respective category labels:
   #   "snyk-code"  — Snyk Code findings
-  #   "mcp-audit"  — mcp-audit findings (uploaded by the action internally)
+  #   "mcp-audit"  — Credenzo findings (uploaded by the action internally)
   #
   # To add PR comment diffing (shows what MCP config changed in this PR),
   # add a third job using examples/github-actions/diff-pr-comment.yml as

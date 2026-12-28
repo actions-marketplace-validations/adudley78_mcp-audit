@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from mcp_audit import __version__
 from mcp_audit.gateways import GATEWAY_UPSTREAM_CLIENTS as _GATEWAY_CLIENTS
@@ -96,6 +104,19 @@ class ServerConfig(BaseModel):
     # Used by _apply_project_scan() to emit TRUST-001.  Never set by the normal
     # user-level discovery path so default-scan behaviour is unchanged.
     is_project_scoped: bool = False
+    # True when the config entry launches the server through ``credenzo run``
+    # (EPIC-0009 Story 1.2). ``command``/``args`` then hold the wrapped
+    # server's own launch, so every analyzer, the lock and the launch gate see
+    # what actually runs; ``raw`` keeps the entry as written.
+    wrapped: bool = False
+    # The wrapper's ``--mode`` (``monitor`` or ``enforce``) when ``wrapped``.
+    wrap_mode: str | None = None
+    # The project directory of a Claude Code local-scope server (client
+    # ``claude-code-local``, STORY-0175): the ``projects`` key in
+    # ``~/.claude.json`` it was read from.  Internal: it keeps one project's
+    # rug-pull record apart from another's, and is left out of every dump so
+    # no output gains an absolute path.
+    local_project: str | None = Field(default=None, exclude=True)
 
     # ── JSON serialisation: launch credentials never leave in clear (STORY-0108)
     #
@@ -171,6 +192,21 @@ class ServerConfig(BaseModel):
             if isinstance(value, str):
                 out[key] = redact_url(value)
         out = _redact_raw_secrets(out)
+        # OpenCode (STORY-0142): ``command`` is an argv list and the env table
+        # is ``environment``.
+        from mcp_audit.analyzers.supply_chain import (  # noqa: PLC0415
+            redact_env_values as _redact_environment,
+        )
+
+        command = out.get("command")
+        if isinstance(command, list):
+            out["command"] = [
+                redact_args([a])[0] if isinstance(a, str) else a for a in command
+            ]
+            if all(isinstance(a, str) for a in command):
+                out["command"] = redact_args(command)
+        if isinstance(out.get("environment"), dict):
+            out["environment"] = _redact_environment(out["environment"])
         if isinstance(out.get("env"), dict):
             from mcp_audit.analyzers.supply_chain import (  # noqa: PLC0415
                 redact_env_values as _redact_env,
@@ -258,7 +294,7 @@ class ToolInfo(BaseModel):
 
     ``title``, ``output_schema`` and ``annotations`` are carried as the server
     sent them (wire format, camelCase keys inside ``annotations``) so
-    ``mcp-audit lock --connect`` can digest the whole definition — see
+    ``credenzo lock --connect`` can digest the whole definition — see
     :mod:`mcp_audit.lock.tool_digests`. ``None`` means the server did not
     send the field.
     """
@@ -309,6 +345,9 @@ class ServerEnumeration(BaseModel):
     tools_error: str | None = None
 
 
+_EVIDENCE_LINE_RE = re.compile(r"Line (\d{1,9}): ")
+
+
 class Finding(BaseModel):
     """A security finding from an analyzer."""
 
@@ -334,6 +373,27 @@ class Finding(BaseModel):
     # Exploitability signals per CVE (CISA KEV, FIRST EPSS, public PoC), set by
     # mcp_audit.exploit.signals.annotate. Empty = no CVE or nothing known.
     exploit: dict[str, dict] = Field(default_factory=dict)
+    # 1-based line in ``finding_path`` where the matched text sits (STORY-0141).
+    # Set on agent-file content findings, whose evidence starts "Line N:";
+    # ``None`` everywhere else, including tool-description findings. SARIF
+    # puts it in ``region.startLine``.
+    line: int | None = None
+
+    @model_validator(mode="after")
+    def _line_from_evidence(self) -> Finding:
+        """Fill ``line`` from an agent-file finding's ``Line N:`` evidence."""
+        # getattr: tests pass MagicMock(spec=Finding) through ScanResult.
+        evidence = getattr(self, "evidence", None)
+        if (
+            getattr(self, "line", 0) is None
+            and getattr(self, "analyzer", None) in ("agent_files", "poisoning")
+            and isinstance(evidence, str)
+            and getattr(self, "finding_path", None)
+        ):
+            m = _EVIDENCE_LINE_RE.match(evidence)
+            if m is not None:
+                self.line = int(m.group(1))
+        return self
 
 
 class AttackPath(BaseModel):
@@ -431,9 +491,9 @@ class LockStatus(BaseModel):
     #: (``source: "unresolved"``, e.g. locked while offline) — surfaced so a
     #: clean ``verified=True`` never silently hides one.
     unresolved_entries: list[str] = Field(default_factory=list)
-    #: Top-level lock sections present but never checked by mcp-audit (e.g.
+    #: Top-level lock sections present but never checked by Credenzo (e.g.
     #: ``["trees"]``) — merged across every lock file consulted. See
-    #: ``lock/model.py::unverified_sections()``; mcp-audit never assumes an
+    #: ``lock/model.py::unverified_sections()``; Credenzo never assumes an
     #: internal shape for a foreign section, so this can only ever name it.
     unverified_sections: list[str] = Field(default_factory=list)
     #: Config files seen during verification that live outside every lock

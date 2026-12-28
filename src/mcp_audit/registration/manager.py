@@ -6,19 +6,19 @@ The registration file lives at::
 
 It is written with 0o600 permissions (owner read/write only).  The parent
 directory is created with 0o700 if it does not exist — consistent with the
-baseline and rug-pull state storage patterns used elsewhere in mcp-audit.
+baseline and rug-pull state storage patterns used elsewhere in Credenzo.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 
 from platformdirs import user_config_dir
 
+from mcp_audit._fs import atomic_write
 from mcp_audit.registration.models import RegistrationConfig
 
 logger = logging.getLogger(__name__)
@@ -75,11 +75,7 @@ def save_registration(
     _ensure_dir(path.parent)
 
     payload = config.model_dump_json(indent=2)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, payload.encode("utf-8"))
-    finally:
-        os.close(fd)
+    atomic_write(path, payload)
 
     return path
 

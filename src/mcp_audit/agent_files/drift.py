@@ -55,7 +55,7 @@ import os
 import stat
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -299,7 +299,7 @@ def _read_state(state_path: Path) -> tuple[str, dict[str, dict]]:
     """Read the record file; return ``(status, records)``.
 
     ``missing``: no file yet.  ``corrupt``: the file is there but is not a
-    record file mcp-audit wrote (bad JSON, wrong shape, over
+    record file Credenzo wrote (bad JSON, wrong shape, over
     :data:`MAX_STATE_BYTES`); writes are atomic, so a scan running at the
     same time never produces this.  ``unreadable``: an operating-system error
     (permissions, a transient I/O failure); the file is left alone.
@@ -340,16 +340,23 @@ def _read_state(state_path: Path) -> tuple[str, dict[str, dict]]:
     }
 
 
-def _load(state_path: Path, errors: list[str]) -> tuple[str, dict[str, dict]]:
+def _load(
+    state_path: Path, errors: list[str], label: str = "instruction drift"
+) -> tuple[str, dict[str, dict]]:
+    """Read the record file and note a problem in *errors* (prefixed *label*).
+
+    *label* lets another record file with the same rules (guardrail drift,
+    :mod:`mcp_audit.guardrails`) reuse this reader; the default is unchanged.
+    """
     status, records = _read_state(state_path)
     if status == _CORRUPT:
         errors.append(
-            "instruction drift: state file is not a record file; it will be"
+            f"{label}: state file is not a record file; it will be"
             " kept as .corrupt and a new record started"
         )
     elif status == _UNREADABLE:
         errors.append(
-            "instruction drift: cannot read state; history kept, not updated this scan"
+            f"{label}: cannot read state; history kept, not updated this scan"
         )
     return status, records
 
@@ -440,22 +447,31 @@ class _Lock:
             self.held = False
 
 
-def _commit(updates: dict[str, dict], state_path: Path, errors: list[str]) -> None:
+def _commit(
+    updates: dict[str, dict],
+    state_path: Path,
+    errors: list[str],
+    label: str = "instruction drift",
+    normalise: Callable[[dict], dict] | None = None,
+) -> None:
     """Merge *updates* into the record file under the lock and write it.
 
     The file is read again under the lock, so another scan's records for
     other paths survive.  An unreadable file is left alone (history is never
     wiped because of a transient error); a file that is not a record file is
-    kept as ``<name>.corrupt`` and a new one started.
+    kept as ``<name>.corrupt`` and a new one started.  *normalise*, when
+    given, is applied to every entry before the write, including entries
+    this scan did not touch (guardrail drift uses it to re-redact records an
+    older version wrote, STORY-0151).
     """
     try:
         state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError as exc:
-        errors.append(f"instruction drift: cannot write state: {exc}")
+        errors.append(f"{label}: cannot write state: {exc}")
         return
     lock = _Lock(state_path)
     if not lock.acquire():
-        errors.append("instruction drift: state busy; not updated this scan")
+        errors.append(f"{label}: state busy; not updated this scan")
         return
     try:
         status, current = _read_state(state_path)
@@ -465,9 +481,11 @@ def _commit(updates: dict[str, dict], state_path: Path, errors: list[str]) -> No
             _replace(state_path, state_path.with_name(state_path.name + ".corrupt"))
             current = {}
         current.update(updates)
+        if normalise is not None:
+            current = {k: normalise(v) for k, v in current.items()}
         save_records(current, state_path)
     except OSError as exc:
-        errors.append(f"instruction drift: cannot write state: {exc}")
+        errors.append(f"{label}: cannot write state: {exc}")
     finally:
         lock.release()
 
@@ -532,7 +550,7 @@ def _content_ids(item: InstructionFile, head: bytes) -> set[str]:
     ``~/.codex/AGENTS.md``, OpenClaw files) gets the same MEM-004/MEM-005
     checks here, on the bytes already read for the hash.  The IDs only feed
     INSTR-002; the findings themselves are not added to the scan
-    (``mcp-audit agent-files scan`` reports them).
+    (``credenzo agent-files scan`` reports them).
     """
     if item.scope != "user" or item.surface not in MEMORY_SURFACES:
         return set()
@@ -678,13 +696,13 @@ def _finding(
                 f"{item.display} is loaded as instructions into {where}. Its"
                 " contents changed since the last scan, and this scan reports"
                 f" {', '.join(gained)} on it, which the last scan did not: the"
-                " change brought that finding. mcp-audit keeps only a hash of"
+                " change brought that finding. Credenzo keeps only a hash of"
                 " the file, so it cannot show what changed."
             ),
             evidence=evidence + f"; new findings: {', '.join(gained)}",
             remediation=(
                 "Read the file and the finding(s) named above (for a file in"
-                " your home folder, `mcp-audit agent-files scan` shows them)."
+                " your home folder, `credenzo agent-files scan` shows them)."
                 " If you did not make the change, check who did (an agent"
                 " session, a skill or plugin update, a sync tool) and restore"
                 " the file."
@@ -704,7 +722,7 @@ def _finding(
             f"{item.display} is loaded as instructions into {where}. Its"
             " contents changed since the last scan. That is usually your own"
             " edit; it is reported because an agent, a skill or a sync tool can"
-            " write here too. mcp-audit keeps only a hash of the file, so it"
+            " write here too. Credenzo keeps only a hash of the file, so it"
             " cannot show what changed."
         ),
         evidence=evidence,

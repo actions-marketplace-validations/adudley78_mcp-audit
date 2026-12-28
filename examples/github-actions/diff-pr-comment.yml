@@ -1,9 +1,9 @@
-# mcp-audit diff — PR comment workflow
+# credenzo diff — PR comment workflow
 #
 # On every pull request this workflow:
 #   1. Scans the BASE commit and saves results to base.json.
 #   2. Scans the HEAD commit and saves results to head.json.
-#   3. Runs `mcp-audit diff base.json head.json --format pr-comment` to produce
+#   3. Runs `credenzo diff base.json head.json --format pr-comment` to produce
 #      a concise GitHub-flavored Markdown summary of what changed in MCP terms:
 #      added/removed/changed servers, tools, capabilities, env-var references,
 #      endpoints, and credentials — each with a severity classification.
@@ -24,7 +24,7 @@
 #
 # Alternative: for a one-step setup (no separate scan stages), use
 # `examples/github-actions/diff-mode.yml` which uses `mode: diff` inside the
-# mcp-audit composite action.
+# Credenzo composite action.
 
 name: MCP Diff (PR Comment)
 
@@ -46,9 +46,9 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Install the mcp-audit binary from GitHub Releases (cached by version+OS).
-      - name: Install mcp-audit
-        uses: adudley78/setup-mcp-audit@v1
+      # Install the Credenzo binary from GitHub Releases (cached by version+OS).
+      - name: Install Credenzo
+        uses: adudley78/credenzo/setup-action@bca84be668de8ca24cb9942691ceddc376fb6b63 # v0.37.0
         with:
           version: 'latest'
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -58,13 +58,13 @@ jobs:
       - name: Scan base commit
         run: |
           git checkout ${{ github.event.pull_request.base.sha }}
-          mcp-audit scan --format json -o base.json || true
+          credenzo scan --format json -o base.json || true
 
       # Return to the PR head and scan it.
       - name: Scan head commit
         run: |
           git checkout ${{ github.event.pull_request.head.sha }}
-          mcp-audit scan --format json -o head.json || true
+          credenzo scan --format json -o head.json || true
 
       # Produce the PR comment Markdown.  `continue-on-error: true` ensures
       # the comment is posted even when the diff finds HIGH/CRITICAL changes
@@ -73,7 +73,7 @@ jobs:
         id: mcp_diff
         continue-on-error: true
         run: |
-          mcp-audit diff base.json head.json \
+          credenzo diff base.json head.json \
             --format pr-comment \
             --severity-threshold medium \
             > diff-output.md
@@ -103,5 +103,5 @@ jobs:
       - name: Fail on MCP changes above threshold
         if: steps.mcp_diff.outcome == 'failure'
         run: |
-          echo "::error::mcp-audit diff found MCP changes at or above the severity threshold."
+          echo "::error::credenzo diff found MCP changes at or above the severity threshold."
           exit 1

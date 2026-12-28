@@ -170,7 +170,7 @@ def _drift_to_findings(
                 evidence=evidence,
                 remediation=(
                     "Review this change. If intentional, run "
-                    "'mcp-audit baseline save' to update your baseline."
+                    "'credenzo baseline save' to update your baseline."
                 ),
             )
         )
@@ -516,7 +516,7 @@ def _apply_signature_verification(
     except ImportError:
         console.print(
             "[yellow]⚠  --verify-signatures requires the attestation extra.[/yellow]\n"
-            "   Install: [bold]pip install 'mcp-audit-scanner\\[attestation]'[/bold]"
+            "   Install: [bold]pip install 'credenzo\\[attestation]'[/bold]"
         )
         return result
 
@@ -573,7 +573,7 @@ def _apply_baseline_drift(
             if bl is None:
                 con.print(
                     "[red]No baselines found.[/red]  "
-                    "Run [bold]mcp-audit baseline save[/bold] first."
+                    "Run [bold]credenzo baseline save[/bold] first."
                 )
                 raise typer.Exit(2)
         else:
@@ -603,8 +603,8 @@ def _apply_baseline_drift(
                 evidence=str(exc),
                 remediation=(
                     "Delete the corrupted baseline with "
-                    "'mcp-audit baseline delete' and re-save with "
-                    "'mcp-audit baseline save'."
+                    "'credenzo baseline delete' and re-save with "
+                    "'credenzo baseline save'."
                 ),
             )
         )
@@ -1334,6 +1334,48 @@ def _apply_project_scan(
             seen_git.add(git_key)
             result.findings.append(finding)
 
+    # ── CRED-005: secrets in permission rules git history still holds ───────
+    # --project reads the project's own repository (STORY-0153). Never raises.
+    from mcp_audit.analyzers import rule_secret_history as _history  # noqa: PLC0415
+
+    seen_history = {
+        (f.id, f.finding_path, f.evidence)
+        for f in result.findings
+        if f.id == _history.FINDING_ID
+    }
+    # A default scan (no --path) already read the cwd's repository.
+    try:
+        cwd_repo = None if extra_paths else _history.find_repository(Path.cwd())
+    except OSError:
+        cwd_repo = None
+    project_repo = _history.find_repository(project_dir)
+    project_history = (
+        _history.history_rule_secret_findings(*project_repo, result.errors)
+        if project_repo is not None and project_repo != cwd_repo
+        else []
+    )
+    for finding in project_history:
+        history_key = (finding.id, finding.finding_path, finding.evidence)
+        if history_key not in seen_history:
+            seen_history.add(history_key)
+            result.findings.append(finding)
+
+    # ── CRED-006: settings files a Dockerfile or npm package ships ──────────
+    # STORY-0157. The default scan already walked the cwd's work tree; keep
+    # one copy when the project is the same tree. Never raises.
+    from mcp_audit.analyzers import shipped_settings as _shipped  # noqa: PLC0415
+
+    seen_shipped = {
+        (f.id, f.finding_path, f.evidence)
+        for f in result.findings
+        if f.id == _shipped.FINDING_ID
+    }
+    for finding in _shipped.scan_tree(project_dir, result.errors):
+        shipped_key = (finding.id, finding.finding_path, finding.evidence)
+        if shipped_key not in seen_shipped:
+            seen_shipped.add(shipped_key)
+            result.findings.append(finding)
+
     # ── WORKFLOW-001..003: AI agent steps in GitHub Actions workflows ───────
     # The default scan already read <cwd>/.github/workflows; when cwd is the
     # project root the same findings would arrive twice, so keep one copy.
@@ -1360,7 +1402,7 @@ def _apply_project_scan(
             result.findings.append(finding)
 
     # MCP gateway project configs (.mcptoon.json/.toml, .mcphub/servers.json;
-    # STORY-0111) join this walk; `mcp-audit lock` walks without them.
+    # STORY-0111) join this walk; `credenzo lock` walks without them.
     project_configs = discover_project_configs(
         project_dir, skip_findings=skip_findings, include_gateways=True
     )
@@ -1369,11 +1411,27 @@ def _apply_project_scan(
     # Every file in each .claude/skills/<skill>/ is read.  A skills-directory
     # plugin's MCP servers (.claude/skills/<name>/.mcp.json, and inline
     # plugin.json servers) are listed once, under client claude-code-plugin,
-    # and get TRUST-001 below.  `mcp-audit lock` records the .mcp.json ones
+    # and get TRUST-001 below.  `credenzo lock` records the .mcp.json ones
     # (its project walk reads every .mcp.json); lock auto-verification checks
     # them against that entry (lock/auto_verify.py).
     project_configs = _apply_project_skills(
         result, project_dir, skip_findings, project_configs
+    )
+
+    # ── GUARD-001/002: guardrail drift in the project tree (STORY-0143) ──────
+    # The default scan's step 5c2 covered the user's files and the cwd root;
+    # this reads every settings file the project walk found.  A file both
+    # passes saw is compared once (the first pass updates its record).
+    from mcp_audit import guardrails as _guardrails  # noqa: PLC0415
+
+    result.findings.extend(
+        _guardrails.guardrail_drift_findings(
+            _guardrails.project_guardrail_files(
+                project_dir, result.errors, _guardrails.state_path_for(None)
+            ),
+            _guardrails.state_path_for(None),
+            result.errors,
+        )
     )
 
     # ── TRUST-002: a discovered MCP config candidate that is itself a symlink ─
@@ -1391,7 +1449,7 @@ def _apply_project_scan(
     # Subagent definitions (STORY-0094): their frontmatter is checked at step 0
     # of the pipeline below (AGENT-001..004, HOOK-001/002) and their inline
     # servers get TRUST-001 like any project-scoped server. Kept out of
-    # discover_project_configs() so `mcp-audit lock` never records them.
+    # discover_project_configs() so `credenzo lock` never records them.
     # A symlinked agent file reports TRUST-002 through skip_findings, and the
     # definitions past the per-scan budget their pre-screen AGENT findings.
     # The default scan may already have read the cwd's agents directory, so
@@ -1460,6 +1518,22 @@ def _apply_project_scan(
         if managed_key not in seen_managed:
             seen_managed.add(managed_key)
             result.findings.append(finding)
+
+    # ── Cursor project hooks.json (STORY-0156): HOOK-001/002/004/005 ──────────
+    from mcp_audit.analyzers import hook_runnable as _hook_runnable  # noqa: PLC0415
+
+    seen_hooks = {
+        (f.id, f.finding_path)
+        for f in result.findings
+        if f.id.startswith("HOOK-") and f.client == "cursor"
+    }
+    for hook_finding in _hook_runnable.cursor_hook_findings(
+        result.errors, project=project_dir, user=False
+    ):
+        hook_key = (hook_finding.id, hook_finding.finding_path)
+        if hook_key not in seen_hooks:
+            seen_hooks.add(hook_key)
+            result.findings.append(hook_finding)
 
     # ── TRUST-001: fires for every project-scoped server ───────────────────────
     # Logic is deliberately dumb — origin (is_project_scoped) is the only
@@ -1608,7 +1682,7 @@ def _apply_lock_verification(
 
     Called unconditionally (unless *no_lock* is set) — STORY-0070. Always
     offline: this never resolves a floating version over the network; that
-    stays an explicit opt-in on ``mcp-audit lock --verify --resolve``.
+    stays an explicit opt-in on ``credenzo lock --verify --resolve``.
 
     Contract: when no ``mcp-lock.json`` is discoverable for any scanned
     server, ``result`` is returned unchanged (``lock_status.present`` stays
@@ -1724,7 +1798,7 @@ def scan(
         default=None,
         help=(
             "Config file to scan (single path only; "
-            "for multiple configs use --path or 'mcp-audit discover')"
+            "for multiple configs use --path or 'credenzo discover')"
         ),
     ),
     path: Path | None = typer.Option(  # noqa: B008
@@ -1736,7 +1810,7 @@ def scan(
         "-f",
         help=(
             "Output format: terminal, json, sarif, nucleus. "
-            "HTML output is available via 'mcp-audit dashboard'."
+            "HTML output is available via 'credenzo dashboard'."
         ),
     ),
     output: Path | None = typer.Option(  # noqa: B008
@@ -1776,7 +1850,7 @@ def scan(
         help=(
             "Connect to running MCP servers via the protocol handshake and "
             "analyze live tool descriptions "
-            "(requires: pip install 'mcp-audit-scanner\\[mcp]')"
+            "(requires: pip install 'credenzo\\[mcp]')"
         ),
     ),
     connect_token: str | None = typer.Option(  # noqa: B008
@@ -1786,6 +1860,18 @@ def scan(
             "Bearer token for SSE/HTTP MCP servers that require authentication. "
             "Passed as 'Authorization: Bearer <token>'. "
             "Silently ignored for stdio servers. Never stored or logged."
+        ),
+    ),
+    identify_as: str | None = typer.Option(  # noqa: B008
+        None,
+        "--identify-as",
+        metavar="NAME[@VERSION]",
+        help=(
+            "With --connect: the client name (and version) to give each "
+            "server in the MCP handshake. By default a server from a Claude "
+            "Code config is asked as Claude Code, and any other server with "
+            "the MCP SDK's default name. A server can list other tools for "
+            "another client."
         ),
     ),
     verbose: bool = typer.Option(  # noqa: B008
@@ -1907,7 +1993,7 @@ def scan(
         None,
         "--bundle-key",
         help=(
-            "Minisign public key for --bundle (default: mcp-audit's project key, "
+            "Minisign public key for --bundle (default: Credenzo's project key, "
             "or $MCP_AUDIT_SIGNING_PUBKEY)."
         ),
     ),
@@ -2015,10 +2101,21 @@ def scan(
     """Scan MCP configurations for security issues."""
     fmt = "json" if json_flag else output_format
     con = _status_console(fmt)
+    if identify_as is not None:
+        if not connect:
+            con.print("[red]Error:[/red] --identify-as needs --connect.")
+            raise typer.Exit(2)
+        from mcp_audit import mcp_client as _mcp_client  # noqa: PLC0415
+
+        try:
+            _mcp_client.set_connect_identity(identify_as)
+        except ValueError as exc:
+            con.print(f"[red]Error:[/red] {exc}")
+            raise typer.Exit(2) from exc
     if configs and len(configs) > 1:
         con.print(
             "[red]Error:[/red] scan accepts a single config path. "
-            "For multiple configs use 'mcp-audit discover' or run scan once per config."
+            "For multiple configs use 'credenzo discover' or run scan once per config."
         )
         raise typer.Exit(2)
     config = configs[0] if configs else None
@@ -2100,6 +2197,7 @@ def scan(
             scoring_weights=scoring_weights,
             scoring_weights_source=scoring_weights_source,
             include_plugins=not no_plugins,
+            guardrail_drift=True,
         )
     except RegistryLoadError as exc:
         con.print(f"[red]Error:[/red] {exc}")
@@ -2175,8 +2273,11 @@ def scan(
         _write_vex(result, vex, con, registry, offline_registry)
 
     result = _apply_severity_threshold(result, severity_threshold, con)
-    if result.exploit_data and not any(f.cve for f in result.findings):
-        result.exploit_data = None  # no CVE finding left to date
+    if result.exploit_data:
+        from mcp_audit.exploit.signals import own_cves  # noqa: PLC0415
+
+        if not any(own_cves(f) for f in result.findings):
+            result.exploit_data = None  # no CVE finding left to date
     result = _apply_advisory_feed(result, advisory_feed, con)
 
     # Suppress score for formatters when --no-score is requested.  The scanner
@@ -2362,6 +2463,7 @@ def watch(
                 extra_paths=extra_paths,
                 connect=connect,
                 extra_rules_dirs=watch_extra_rules,
+                guardrail_drift=True,
             )
         except RegistryLoadError as exc:
             # For the initial (pre-loop) call this runs on the main thread and

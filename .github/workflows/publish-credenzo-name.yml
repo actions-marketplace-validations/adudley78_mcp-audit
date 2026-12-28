@@ -1,0 +1,64 @@
+name: Publish the credenzo name to PyPI
+
+# Manual, one job per run. Run it after each release, when the same version
+# of mcp-audit-scanner is on PyPI. Publishes packaging/credenzo/ (a package
+# with no code that pins mcp-audit-scanner and declares the `credenzo`
+# command) so that `pip install credenzo` installs that release. PyPI refuses
+# a version twice. tests/test_credenzo_package.py keeps the version and the
+# pin equal to the release version.
+# Same split as release.yml: the build never runs next to `id-token: write`.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: publish-credenzo-name
+
+jobs:
+  build-dist:
+    name: Build credenzo sdist + wheel
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - name: Build
+        run: uv build packaging/credenzo --out-dir dist/
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: credenzo-dist
+          path: dist/
+          if-no-files-found: error
+
+  publish-pypi:
+    name: Publish credenzo to PyPI
+    needs: build-dist
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-credenzo
+      url: https://pypi.org/p/credenzo
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: credenzo-dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true

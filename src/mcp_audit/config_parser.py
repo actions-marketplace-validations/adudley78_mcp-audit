@@ -6,19 +6,26 @@ import datetime
 import json
 import os
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 from mcp_audit.discovery import (
     AGENT_DEFINITION_CLIENT,
     CODEX_ROOT_KEY,
+    LOCAL_SCOPE_CLIENT,
     DiscoveredConfig,
 )
 from mcp_audit.gateways import GATEWAY_UPSTREAM_CLIENTS, read_gateway_servers
 from mcp_audit.models import ServerConfig, TransportType
+from mcp_audit.runtime.wrapping import inner_launch, wrapper_options
 
 #: ``DiscoveredConfig.dialect`` values (STORY-0110).
 CODEX_DIALECT = "codex"
 GEMINI_DIALECT = "gemini"
+OPENCODE_DIALECT = "opencode"
+
+#: File names read as OpenCode's JSONC config when only the path says so.
+OPENCODE_CONFIG_NAMES = frozenset({"opencode.json", "opencode.jsonc"})
 
 #: Largest Codex ``config.toml`` or Gemini CLI ``settings.json`` that is read.
 #: A larger file is reported in ``result.errors`` (not read), never skipped
@@ -81,8 +88,8 @@ def parse_config(config: DiscoveredConfig) -> list[ServerConfig]:
     """Parse a discovered config file into a list of ServerConfig objects.
 
     Handles the VS Code 'servers' vs 'mcpServers' key difference, Codex's
-    TOML ``config.toml`` and Gemini CLI's ``settings.json`` (see
-    :func:`config_dialect`).
+    TOML ``config.toml``, Gemini CLI's ``settings.json`` and OpenCode's JSONC
+    ``opencode.json`` (see :func:`config_dialect`).
 
     As a side effect, stores the top-level parsed JSON dict in
     ``config.raw`` so downstream pipeline steps (e.g. config-level
@@ -107,6 +114,8 @@ def parse_config(config: DiscoveredConfig) -> list[ServerConfig]:
         return _parse_codex_config(config)
     if dialect == GEMINI_DIALECT:
         return _parse_gemini_settings(config)
+    if dialect == OPENCODE_DIALECT:
+        return _parse_opencode_config(config)
 
     try:
         raw_text = config.path.read_text(encoding="utf-8")
@@ -134,10 +143,96 @@ def parse_config(config: DiscoveredConfig) -> list[ServerConfig]:
         alt_key = "servers" if config.root_key == "mcpServers" else "mcpServers"
         servers_dict = data.get(alt_key)
 
-    if servers_dict is None or not isinstance(servers_dict, dict):
-        return []
+    servers: list[ServerConfig] = []
+    if isinstance(servers_dict, dict):
+        servers = _servers_from_dict(servers_dict, config)
+    if config.local_project_dirs:
+        servers += _local_scope_servers(data, config)
+    return servers
 
-    return _servers_from_dict(servers_dict, config)
+
+#: Most ``projects`` keys of ``~/.claude.json`` compared with the scan's
+#: directories; a file with more is hostile or broken, and the rest is noted.
+_MAX_LOCAL_PROJECT_KEYS = 50_000
+
+
+def _same_directory(key: str, directory: Path) -> bool:
+    """Whether a ``projects`` key of ``~/.claude.json`` names *directory*.
+
+    Compared as text first (case and separators as the platform compares
+    them).  A key with the same last component is also resolved, so a path
+    written through a symlink still matches.
+    """
+    if not key or "\x00" in key:
+        return False
+    try:
+        left = os.path.normcase(os.path.normpath(key))
+        right = os.path.normcase(os.path.normpath(str(directory)))
+    except (OSError, ValueError):
+        return False
+    if left == right:
+        return True
+    if os.path.basename(left) != os.path.basename(right):
+        return False
+    try:
+        return Path(key).resolve() == directory
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _local_scope_servers(data: dict, config: DiscoveredConfig) -> list[ServerConfig]:
+    """Claude Code local-scope servers of the scan's project (STORY-0175).
+
+    ``claude mcp add`` writes to the local scope by default: the entry goes to
+    ``projects.<project path>.mcpServers`` in ``~/.claude.json``, not to the
+    file's top-level ``mcpServers``.  Each entry whose project path is one of
+    ``config.local_project_dirs`` becomes a server of client
+    ``claude-code-local``, nearest directory first.  A name that two of those
+    directories both define is kept once per directory, the later ones as
+    ``name#2``..., so none is dropped.
+
+    Only the scan's own project is read: the local servers of another project
+    are not part of a Claude Code session here.
+    """
+    projects = data.get("projects")
+    if not isinstance(projects, dict):
+        return []
+    if len(projects) > _MAX_LOCAL_PROJECT_KEYS:
+        config.parse_warnings.append(
+            f"{config.path.name}: more than {_MAX_LOCAL_PROJECT_KEYS} projects; "
+            "local-scope servers were not read"
+        )
+        return []
+    local = replace(config, client_name=LOCAL_SCOPE_CLIENT)
+    servers: list[ServerConfig] = []
+    seen: dict[str, int] = {}
+    read: set[Path] = set()
+    for directory in config.local_project_dirs:
+        for key, entry in projects.items():
+            if not isinstance(key, str) or not isinstance(entry, dict):
+                continue
+            entries = entry.get("mcpServers")
+            if not isinstance(entries, dict) or not entries:
+                continue
+            if not _same_directory(key, directory):
+                continue
+            if directory in read:
+                # A second spelling of one directory (a trailing separator, a
+                # symlink).  Claude Code loads one entry; the first is read.
+                config.parse_warnings.append(
+                    f"{config.path.name}: more than one projects entry names "
+                    "the scan's directory; only the first was read"
+                )
+                continue
+            read.add(directory)
+            for server in _servers_from_dict(entries, local):
+                count = seen.get(server.name, 0) + 1
+                seen[server.name] = count
+                server.local_project = str(directory)
+                if count > 1:
+                    server.name = f"{server.name}#{count}"
+                servers.append(server)
+    return servers
 
 
 def _parse_agent_definition(config: DiscoveredConfig) -> list[ServerConfig]:
@@ -218,6 +313,16 @@ def _servers_from_dict(
 
         transport = _detect_transport(server_data)
 
+        command = server_data.get("command")
+        args = server_data.get("args", [])
+        # A server launched through `credenzo run` is analysed as the server
+        # it runs (EPIC-0009 Story 1.2); `raw` keeps the entry as written.
+        inner = inner_launch(command, args)
+        wrap_mode = None
+        if inner is not None:
+            wrap_mode = wrapper_options(args).get("mode", "monitor")
+            command, args = inner
+
         raw_headers = server_data.get("headers", {})
         servers.append(
             ServerConfig(
@@ -225,8 +330,10 @@ def _servers_from_dict(
                 client=config.client_name,
                 config_path=config.path,
                 transport=transport,
-                command=server_data.get("command"),
-                args=server_data.get("args", []),
+                command=command,
+                args=args,
+                wrapped=inner is not None,
+                wrap_mode=wrap_mode,
                 env=server_data.get("env", {}),
                 url=server_data.get("url"),
                 # Normalise headers to dict[str, str]; skip non-dict values
@@ -248,12 +355,13 @@ def _servers_from_dict(
 
 
 def config_dialect(config: DiscoveredConfig) -> str | None:
-    """Return how *config* is read: ``"codex"``, ``"gemini"`` or ``None`` (JSON).
+    """Return how *config* is read: ``codex``, ``gemini``, ``opencode`` or ``None``.
 
     Discovery sets ``config.dialect`` for the files it finds.  For an explicit
     ``--path`` (client ``custom``) or a ``diff`` input, the path decides: any
     ``.toml`` file is read as Codex's ``config.toml``, and a ``settings.json``
-    whose directory is ``.gemini`` as Gemini CLI's settings.
+    whose directory is ``.gemini`` as Gemini CLI's settings, and a file named
+    ``opencode.json`` or ``opencode.jsonc`` as OpenCode's config (STORY-0142).
     """
     if config.dialect is not None:
         return config.dialect
@@ -261,6 +369,8 @@ def config_dialect(config: DiscoveredConfig) -> str | None:
         return CODEX_DIALECT
     if config.path.name == "settings.json" and config.path.parent.name == ".gemini":
         return GEMINI_DIALECT
+    if config.path.name.lower() in OPENCODE_CONFIG_NAMES:
+        return OPENCODE_DIALECT
     return None
 
 
@@ -278,7 +388,7 @@ def _read_settings_text(path: Path) -> str:
         raise ValueError(f"Cannot read {path}: {e}") from e
     if size > SETTINGS_MAX_BYTES:
         raise ValueError(
-            f"{path} is {size} bytes, over mcp-audit's {SETTINGS_MAX_BYTES}-byte"
+            f"{path} is {size} bytes, over Credenzo's {SETTINGS_MAX_BYTES}-byte"
             " limit for a settings file; it was not read. Review it by hand."
         )
     try:
@@ -288,7 +398,7 @@ def _read_settings_text(path: Path) -> str:
         raise ValueError(f"Cannot read {path}: {e}") from e
     if len(data) > SETTINGS_MAX_BYTES:
         raise ValueError(
-            f"{path} is over mcp-audit's {SETTINGS_MAX_BYTES}-byte limit for a"
+            f"{path} is over Credenzo's {SETTINGS_MAX_BYTES}-byte limit for a"
             " settings file; it was not read. Review it by hand."
         )
     try:
@@ -419,7 +529,7 @@ def _parse_codex_config(config: DiscoveredConfig) -> list[ServerConfig]:
     return servers
 
 
-def _strip_json_comments(text: str) -> str:
+def strip_json_comments(text: str) -> str:
     """Remove ``//`` and ``/* */`` comments outside strings, as Gemini CLI does.
 
     Gemini CLI reads ``settings.json`` with ``JSON.parse(stripJsonComments(
@@ -464,6 +574,144 @@ def _strip_json_comments(text: str) -> str:
     return "".join(out)
 
 
+def strip_trailing_commas(text: str) -> str:
+    """Drop a ``,`` that is followed only by whitespace and ``}`` or ``]``.
+
+    Run after :func:`strip_json_comments`, so no comment can sit between the
+    comma and its closer.  String-aware and linear: each comma looks ahead over
+    the whitespace run after it, and runs of different commas do not overlap.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_string = False
+    escape = False
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+            out.append(ch)
+        elif ch == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j >= n or text[j] not in "}]":
+                out.append(ch)
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+# The one JSONC reader (2026-11): analyzers/config_hygiene.py had its own
+# copy whose regex trailing-comma pass also rewrote commas inside strings,
+# so TRUST-003 analysed a different tasks.json than VS Code runs. Old
+# private names kept for existing imports.
+_strip_json_comments = strip_json_comments
+_strip_trailing_commas = strip_trailing_commas
+
+
+def _opencode_entry(
+    name: str, entry: object, config: DiscoveredConfig
+) -> tuple[ServerConfig | None, str | None]:
+    """Build one OpenCode ``mcp`` entry; return ``(server, reason it was skipped)``."""
+    if not isinstance(entry, dict):
+        return None, "the entry is not an object"
+    kind = entry.get("type")
+    if kind == "local":
+        argv = entry.get("command")
+        if not isinstance(argv, list) or not argv:
+            return None, "a local server needs a non-empty 'command' array"
+        parts = [_as_text(a) for a in argv]
+        if any(part is None for part in parts):
+            return None, "'command' holds a value that is not text"
+        texts = [part for part in parts if part is not None]
+        return (
+            _server(
+                name,
+                config,
+                transport=TransportType.STDIO,
+                command=texts[0],
+                args=texts[1:],
+                env=_text_dict(entry.get("environment")),
+                url=None,
+                headers={},
+                raw=entry,
+            ),
+            None,
+        )
+    if kind == "remote":
+        url = _as_text(entry.get("url"))
+        if not url:
+            return None, "a remote server needs a 'url'"
+        return (
+            _server(
+                name,
+                config,
+                transport=_detect_transport({"url": url}),
+                command=None,
+                args=[],
+                env={},
+                url=url,
+                headers=_text_dict(entry.get("headers")),
+                raw=entry,
+            ),
+            None,
+        )
+    return None, f"unknown type {str(kind)[:40]!r} (expected 'local' or 'remote')"
+
+
+def _parse_opencode_config(config: DiscoveredConfig) -> list[ServerConfig]:
+    """Parse OpenCode's ``opencode.json`` / ``opencode.jsonc`` (top-level ``mcp``).
+
+    The file is JSONC: ``//`` and ``/* */`` comments and trailing commas are
+    accepted.  A ``local`` entry's ``command`` is an argv array (first item the
+    program, the rest its arguments) and ``environment`` its env; a ``remote``
+    entry has ``url`` and ``headers``.  An entry with ``"enabled": false`` is
+    still analysed, as for Codex (a one-line edit turns it on).  An entry of
+    unknown ``type`` or the wrong shape is skipped and noted in
+    ``config.parse_warnings``; it never stops the other servers.
+
+    Raises:
+        ValueError: The file cannot be read or is not valid JSONC.
+    """
+    text = _read_settings_text(config.path)
+    try:
+        data = json.loads(strip_trailing_commas(strip_json_comments(text)))
+    except (json.JSONDecodeError, RecursionError) as e:
+        raise ValueError(f"Invalid JSON in {config.path}: {e}") from e
+    check_config_depth(data, config.path)
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"Expected JSON object in {config.path}, got {type(data).__name__}"
+        )
+    config.raw = data
+    entries = data.get("mcp")
+    if not isinstance(entries, dict):
+        return []
+    servers: list[ServerConfig] = []
+    warnings: list[str] = []
+    for name, entry in entries.items():
+        server, reason = _opencode_entry(str(name), entry, config)
+        if server is None:
+            warnings.append(
+                f"{config.path}: OpenCode server {str(name)[:60]!r} was skipped: "
+                f"{reason}"
+            )
+            continue
+        servers.append(server)
+    config.parse_warnings = warnings
+    return servers
+
+
 def _parse_gemini_settings(config: DiscoveredConfig) -> list[ServerConfig]:
     """Parse Gemini CLI's ``settings.json`` (``mcpServers``).
 
@@ -479,7 +727,7 @@ def _parse_gemini_settings(config: DiscoveredConfig) -> list[ServerConfig]:
     """
     text = _read_settings_text(config.path)
     try:
-        data = json.loads(_strip_json_comments(text))
+        data = json.loads(strip_json_comments(text))
     except (json.JSONDecodeError, RecursionError) as e:
         raise ValueError(f"Invalid JSON in {config.path}: {e}") from e
     check_config_depth(data, config.path)

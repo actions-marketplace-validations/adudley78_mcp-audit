@@ -27,7 +27,7 @@ the banner: it renders first in the spliced section). A forgotten
 CHANGELOG promotion fails the tag; it does not republish the last
 release's notes.
 -->
-## mcp-audit {{VERSION}}
+## Credenzo {{VERSION}}
 
 Security scanner for MCP (Model Context Protocol) server configurations.
 Detects prompt injection, supply chain risks, credential exposure, toxic flow
@@ -43,7 +43,7 @@ Cursor, VS Code, Windsurf, and any MCP-compatible host.
 ### Install
 
 ```bash
-pip install --upgrade mcp-audit-scanner   # PyPI — CLI command: mcp-audit
+pip install --upgrade credenzo   # PyPI — CLI command: credenzo
 ```
 
 Or grab a pre-built binary from **Assets** below (no Python required):
@@ -61,7 +61,7 @@ Each GitHub Release also attaches a CycloneDX SBOM per binary
 ### Use as a GitHub Action
 
 ```yaml
-- uses: adudley78/mcp-audit@{{VERSION}}
+- uses: adudley78/credenzo@{{VERSION}}
   with:
     severity-threshold: high
 ```
@@ -75,7 +75,7 @@ after v1, `@v1` will track the latest 1.x release automatically.
 
 ### Upgrading
 
-`pip install --upgrade mcp-audit-scanner` or download the new binary from
+`pip install --upgrade credenzo` or download the new binary from
 the release assets. Anything you must do for this version is in the
 changelog section above.
 
@@ -83,7 +83,7 @@ changelog section above.
 
 ### Detection coverage
 
-- **Prompt injection / tool poisoning** — 18 patterns, Unicode homoglyph-aware, depth-50 recursion
+- **Prompt injection / tool poisoning** — 23 patterns, Unicode homoglyph-aware, depth-50 recursion
 - **Credential exposure** — 17 patterns (AWS, GitHub, Stripe, Slack, and more)
 - **Supply chain risk** — npm/PyPI provenance, Sigstore signature verification (`--verify-signatures`), SBOM + OSV.dev CVE scan (`--check-vulns`)
 - **Toxic flow detection** — dangerous server *combinations* (e.g. database + web fetch)
@@ -93,11 +93,11 @@ changelog section above.
 ### Integrations
 
 - SARIF → GitHub Code Scanning (schema-validated, deduplication-safe)
-- Nucleus Security FlexConnect (`mcp-audit push-nucleus`)
-- Baseline diffing for CI regression gates (`mcp-audit baseline`)
+- Nucleus Security FlexConnect (`credenzo push-nucleus`)
+- Baseline diffing for CI regression gates (`credenzo baseline`)
 - HTML dashboard — self-contained, no CDN dependencies
 - VS Code / Cursor extension — inline squiggles and command palette
-- Signed OSV advisory feed (`mcp-audit advise`) — mcp-audit's own published feed is signed with a
+- Signed OSV advisory feed (`credenzo advise`) — Credenzo's own published feed is signed with a
   real minisign project key (record *format* is still experimental; don't build automation on
   today's exact field layout)
 
@@ -107,10 +107,14 @@ changelog section above.
 - 22-server false-positive benchmark — 0% poisoning FP rate on legitimate server config entries (measured recall and precision on tool descriptions: [`docs/poisoning.md`](docs/poisoning.md))
 - CVSS + OWASP MCP Top 10 severity mappings on every finding ID
 
-**8,386 tests · Apache 2.0 · macOS · Linux · Windows**
+**11,280 tests · Apache 2.0 · macOS · Linux · Windows**
 
 ---
 
 ### Full changelog
 
 See [`CHANGELOG.md`](CHANGELOG.md).
+
+---
+
+Credenzo is free and open source. If it helps you, [star the repository](https://github.com/adudley78/credenzo) so other teams can find it.

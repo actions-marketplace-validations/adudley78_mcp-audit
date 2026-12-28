@@ -7,7 +7,7 @@ parsed server contents (credentials.py handles that layer).
 Motivation: on 2026-04-22 supply-chain malware embedded in the Bitwarden
 npm package explicitly targeted ``~/.claude.json``, ``~/.claude/mcp.json``,
 and ``~/.kiro/settings/mcp.json`` as its primary credential-cache targets.
-mcp-audit's ``discover`` command already knows exactly where all 8 supported
+Credenzo's ``discover`` command already knows exactly where all 8 supported
 clients store their configs; this analyzer grades each file's exposure.
 
 **Hook analysis (HOOK-001, HOOK-002)** was added as part of the agent-file
@@ -58,10 +58,12 @@ from mcp_audit.agent_files.subagents import (
     analyze_agent_definition,
     finalize_findings,
 )
+from mcp_audit.analyzers import hook_runnable as _hook_runnable
 from mcp_audit.analyzers import permissions as _permissions
 from mcp_audit.analyzers.base import BaseAnalyzer
 from mcp_audit.analyzers.credentials import SECRET_PATTERNS, CredentialsAnalyzer
 from mcp_audit.analyzers.poisoning import normalize_for_detection
+from mcp_audit.config_parser import strip_json_comments, strip_trailing_commas
 from mcp_audit.discovery import AGENT_DEFINITION_CLIENT, agent_definition_scope
 from mcp_audit.discovery import (
     SIBLING_HARNESS_AUTOEXEC_KINDS as _SIBLING_HARNESS_CHECKS,
@@ -189,57 +191,6 @@ def _is_absolute_outside_root(value: str, project_root: Path) -> bool:
     return False
 
 
-def _strip_jsonc_comments(text: str) -> str:
-    """Strip ``//`` and ``/* */`` comments from JSONC text, string-aware.
-
-    VS Code accepts JSONC (JSON with Comments and trailing commas) for both
-    ``tasks.json`` and ``settings.json``.  A naive regex would corrupt a
-    string value that legitimately contains ``//`` (e.g. a URL), so this
-    walks the text character-by-character and only strips comment tokens
-    that appear *outside* a string literal.
-    """
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_string = False
-    escape = False
-    while i < n:
-        ch = text[i]
-        if in_string:
-            out.append(ch)
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] not in ("\n", "\r"):
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                i += 1
-            i += 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _strip_trailing_commas(text: str) -> str:
-    """Remove trailing commas before a closing ``}``/``]`` (JSONC, not strict JSON)."""
-    return re.sub(r",(\s*[}\]])", r"\1", text)
-
-
 _SETTINGS_FLATTEN_MAX_DEPTH = 10
 
 
@@ -274,7 +225,7 @@ def parse_jsonc(text: str) -> dict | list | None:
     caller is responsible for logging).
     """
     try:
-        return json.loads(_strip_trailing_commas(_strip_jsonc_comments(text)))
+        return json.loads(strip_trailing_commas(strip_json_comments(text)))
     except (json.JSONDecodeError, RecursionError):
         return None
 
@@ -314,6 +265,24 @@ def _parse_dotenv(text: str) -> dict[str, str]:
             value = value.split(" #", 1)[0].rstrip()
         env[key] = value
     return env
+
+
+def _sticky_guards(dir_stat: os.stat_result, child: Path) -> bool:
+    """Whether a sticky, world-writable directory still protects *child*.
+
+    In a directory with the sticky bit (``/tmp``), only the owner of an entry
+    (or root) can rename or delete it. So a folder that the user or root owns
+    below ``/tmp`` cannot be replaced by another user, and CFHYG-002 does not
+    apply to ``/tmp`` itself: ``mktemp -d`` and a clone into a temporary
+    folder make exactly this path.
+    """
+    if not dir_stat.st_mode & stat_module.S_ISVTX or not hasattr(os, "getuid"):
+        return False
+    try:
+        owner = child.lstat().st_uid
+    except OSError:
+        return False
+    return owner in (os.getuid(), 0)
 
 
 def _short_path(path: Path) -> str:
@@ -872,7 +841,9 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
     Checks performed per server (via its ``config_path``):
 
     - **CFHYG-001**: config file is world-readable (POSIX o+r).
-    - **CFHYG-002**: any ancestor directory up to ``$HOME`` is world-writable.
+    - **CFHYG-002**: any ancestor directory up to ``$HOME`` is world-writable
+      (a sticky one such as ``/tmp`` counts only as the file's own parent,
+      or above a folder that another user owns).
     - **CFHYG-003**: config file stores a plaintext secret inline.
     - **CFHYG-004**: config file uses env-var references for all credentials
       (positive signal — reinforces correct behaviour).
@@ -984,20 +955,28 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
         server: ServerConfig,
         config_path: Path,
     ) -> list[Finding]:
-        """CFHYG-002 — any ancestor directory up to $HOME is world-writable."""
+        """CFHYG-002 — any ancestor directory up to $HOME is world-writable.
+
+        A sticky ancestor (``/tmp``) above the file's own parent is skipped
+        when the next folder down belongs to the user or root: see
+        :func:`_sticky_guards`.
+        """
         try:
             home = Path.home()
         except RuntimeError:
             home = None
 
         candidate = config_path.parent
+        child = config_path
         while True:
             try:
                 dir_stat = candidate.stat()
             except (PermissionError, OSError):
                 break
 
-            if dir_stat.st_mode & stat_module.S_IWOTH:
+            if dir_stat.st_mode & stat_module.S_IWOTH and not (
+                child != config_path and _sticky_guards(dir_stat, child)
+            ):
                 return [
                     Finding(
                         id="CFHYG-002",
@@ -1032,7 +1011,7 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
             if parent == candidate:
                 # Filesystem root — stop.
                 break
-            candidate = parent
+            child, candidate = candidate, parent
 
         return []
 
@@ -1356,6 +1335,10 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
 
         # HOOK-001/002: inspect individual hook commands for risky patterns
         findings.extend(self._check_hook_commands(hooks, config_path, client))
+        # HOOK-004 (STORY-0156): a guard hook whose command Windows can't start.
+        findings.extend(
+            _hook_runnable.windows_unsafe_hook_findings(hooks, config_path, client)
+        )
         return findings
 
     def analyze_agent_definition(
@@ -1499,7 +1482,7 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
                     " session in this project then starts with tool-call approval"
                     " skipped, so an instruction injected through a file, a tool"
                     " result or an MCP server runs without a person seeing it."
-                    " mcp-audit does not read which version is installed." + basis
+                    " Credenzo does not read which version is installed." + basis
                 ),
                 evidence=evidence,
                 remediation=(
@@ -1892,7 +1875,7 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
                         f" Foundry resource '{resource}'"
                         f" ({resource}{_FOUNDRY_HOST_SUFFIX}). That host is"
                         " Microsoft's, but anyone can create a Foundry resource in"
-                        " their own Azure subscription, so mcp-audit cannot tell"
+                        " their own Azure subscription, so Credenzo cannot tell"
                         " whether this one belongs to your organisation. Claude"
                         " Code applies project env values once the folder is"
                         " trusted, and at startup in 'claude -p'."
@@ -2048,7 +2031,7 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
                     remediation=(
                         "Review and remove the auto-run entry, or move the"
                         " command to an explicit task the developer invokes."
-                        " mcp-audit does not modify this file."
+                        " Credenzo does not modify this file."
                     ),
                     cwe="CWE-829",
                     owasp_mcp_top_10=["MCP05", "MCP09"],
@@ -2122,7 +2105,7 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
                     remediation=(
                         "Review and remove the auto-run entry, or move the"
                         " command to an explicit task the developer invokes."
-                        " mcp-audit does not modify this file."
+                        " Credenzo does not modify this file."
                     ),
                     cwe="CWE-829",
                     owasp_mcp_top_10=["MCP05", "MCP09"],
@@ -2204,7 +2187,7 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
                     title="Agent auto-run file is too large to inspect",
                     description=(
                         f"'{_short_path(path)}' is a file the {client} harness loads"
-                        f" automatically, and it is {size} bytes, over mcp-audit's"
+                        f" automatically, and it is {size} bytes, over Credenzo's"
                         f" {_AUTOEXEC_MAX_BYTES}-byte read limit, so its contents"
                         " were not checked. A config file this large is unusual;"
                         " padding is one way to hide what it holds."
@@ -2280,7 +2263,7 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
             evidence=evidence,
             remediation=(
                 "Read every hook command before trusting the folder, and remove"
-                " hooks you did not expect. mcp-audit does not modify this file."
+                " hooks you did not expect. Credenzo does not modify this file."
             ),
         )
 
@@ -2658,7 +2641,7 @@ class ConfigHygieneAnalyzer(BaseAnalyzer):
                 remediation=(
                     "Read every ${cmd: ...} command before opening the folder"
                     " with MCPHub, and replace each with a ${env:NAME}"
-                    " reference. mcp-audit does not modify this file."
+                    " reference. Credenzo does not modify this file."
                 ),
             )
         ]

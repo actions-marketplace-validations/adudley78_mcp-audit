@@ -54,6 +54,19 @@ os.environ["COLUMNS"] = "200"
 
 
 @pytest.fixture(autouse=True)
+def _isolate_claude_local_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read no Claude Code local-scope servers unless a test asks for them.
+
+    A default scan also reads ``projects.<cwd>.mcpServers`` in the real
+    ``~/.claude.json`` (STORY-0175).  Without this, a contributor who added a
+    local-scope server to this checkout would see extra servers and findings
+    in any test that runs a default scan.  ``tests/test_local_scope.py``
+    patches the real function back.
+    """
+    monkeypatch.setattr("mcp_audit.discovery.local_scope_dirs", lambda cwd: ())
+
+
+@pytest.fixture(autouse=True)
 def _isolate_claude_plugins(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -108,6 +121,15 @@ def _isolate_claude_plugins(
         "mcp_audit.agent_files.drift.DEFAULT_STATE_PATH",
         base / "drift-state" / "instruction-files.json",
     )
+    # Guardrail drift (STORY-0143): same isolation for its home and record.
+    monkeypatch.setattr(
+        "mcp_audit.guardrails._home", lambda: base / "no-guardrail-home"
+    )
+    monkeypatch.setattr(
+        "mcp_audit.guardrails.DEFAULT_STATE_PATH",
+        base / "drift-state" / "guardrails.json",
+    )
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     # MCP gateway configs (STORY-0111): ~/.mcptoon, ~/.config/1mcp,
     # ~/.config/mcphub and their environment overrides.  Point at nothing.
     monkeypatch.setattr(
@@ -124,6 +146,13 @@ def _isolate_claude_plugins(
     monkeypatch.setattr(
         "mcp_audit.discovery.gemini_user_config_path",
         lambda: tmp_path_factory.getbasetemp() / "no-gemini-home" / "settings.json",
+    )
+    # The npx cache (STORY-0158, SC-011) is read in every default scan: keep a
+    # contributor's own ~/.npm/_npx out of it.  tests/test_npx_cache.py passes
+    # its own cache directory.
+    monkeypatch.setattr(
+        "mcp_audit.analyzers.npx_cache.npm_cache_dir",
+        lambda environ=None, home=None: base / "no-npm-cache",
     )
 
 
@@ -196,3 +225,61 @@ def unwrapped(text: str) -> str:
     comment for the evidence.
     """
     return " ".join(text.split())
+
+
+@pytest.fixture(autouse=True)
+def _isolate_policy_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the machine's real OS policy sources out of every test (STORY-0144).
+
+    Claude Code policy can come from macOS managed preferences or the Windows
+    registry, and MANAGED-006 probes file permissions.  Point the platform
+    readers at nothing and the file probe at a root-owned, unwritable view;
+    tests that exercise these inject their own readers and probes.
+    """
+    import os as _os  # noqa: PLC0415
+    from pathlib import Path as _Path  # noqa: PLC0415
+
+    from mcp_audit.analyzers import managed_policy as _mp  # noqa: PLC0415
+    from mcp_audit.policy_sources import PlatformSources  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        "mcp_audit.analyzers.managed_policy.default_platform_sources",
+        lambda: PlatformSources(
+            "linux", None, _Path("/nonexistent-managed-prefs"), None
+        ),
+    )
+    monkeypatch.setattr(
+        "mcp_audit.analyzers.managed_policy.default_fs_probe",
+        lambda: _mp.FsProbe(
+            uid=0, stat=lambda p: _os.stat(p), access=lambda p, m: False
+        ),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_editor_policy(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the machine's real editors and their policy out of every test.
+
+    A default scan reads each installed editor's extension allowlist
+    (EXTPOL-001..003, STORY-0144).  Point it at an empty home, no policy file
+    and no registry; tests/test_extension_policy.py injects its own.
+    """
+    from pathlib import Path as _Path  # noqa: PLC0415
+
+    from mcp_audit.extensions.policy import Environment  # noqa: PLC0415
+    from mcp_audit.policy_sources import PlatformSources  # noqa: PLC0415
+
+    base = tmp_path_factory.getbasetemp()
+    monkeypatch.setattr(
+        "mcp_audit.extensions.policy.default_environment",
+        lambda: Environment(
+            home=base / "no-editors-home",
+            platform="linux",
+            appdata=None,
+            userprofile=None,
+            sources=PlatformSources("linux", None, _Path("/nonexistent"), None),
+            linux_policy_file=base / "no-editors-home" / "policy.json",
+        ),
+    )

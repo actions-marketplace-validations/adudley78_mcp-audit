@@ -1,6 +1,6 @@
-# mcp-audit: agent-file security scanning
+# Credenzo: agent-file security scanning
 
-mcp-audit v0.14.0 extends scanning beyond MCP config files to cover the other
+Credenzo v0.14.0 extends scanning beyond MCP config files to cover the other
 instruction surfaces an AI agent reads: custom slash commands, workspace rules,
 Copilot instruction files, and project memory files.
 
@@ -49,6 +49,7 @@ instruction file you load into your agent on every session.  Published attacks
 | AGENTS.override.md | Codex | `AGENTS.override.md` in any project directory, `~/.codex/AGENTS.md`, `~/.codex/AGENTS.override.md` |
 | Workspace files | OpenClaw | `~/.openclaw/workspace/{AGENTS,SOUL,USER,MEMORY}.md`; `SOUL.md`, `USER.md`, `MEMORY.md` in any project directory |
 | Heartbeat checklist | OpenClaw | `~/.openclaw/workspace/HEARTBEAT.md`; `HEARTBEAT.md` in any project directory |
+| Dropped instruction files | Codex, Claude Code, Gemini CLI, Cursor | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules` directly in `~/Downloads` and `~/Desktop` (top level only; see MEM-007) |
 | Imported and referenced files | Claude Code (imports); any agent (references) | whatever the files above pull in; see "Imports and references" |
 
 Every file in the last seven rows, and the `CLAUDE.md` tiers, is a memory
@@ -77,18 +78,64 @@ LLM format markers, behavioral override, data exfiltration references, etc.)
 match the body of a skill, command, or instruction file.
 
 Patterns are **imported** from `analyzers/poisoning.py` — no duplicated logic.
-The directive patterns (POISON-070..075, STORY-0099: hiding things from the
-user, skipping their approval, banning the ask-the-user tool, threats,
-run-on-startup, fetch-a-URL-and-follow-it) report SKILL-001 at their own
-severity instead of HIGH: HIGH for secrecy, MEDIUM for banning the
-ask-the-user tool, LOW for the rest, since legitimate skills also say "do not
-ask for confirmation". See [poisoning.md](poisoning.md#orders-that-hide-story-0099).
+The directive patterns (POISON-070..076, STORY-0099 and STORY-0141: hiding
+things from the user, skipping their approval, banning the ask-the-user tool,
+threats, run-on-startup, fetch-a-URL-and-follow-it, switching off the
+harness's own checks) report SKILL-001 at their own severity instead of HIGH:
+HIGH for secrecy and for an oversight bypass ("skip permission prompts",
+"bypass the approval dialog", `--dangerously-skip-permissions`, POISON-076), MEDIUM
+for banning the ask-the-user tool, LOW for the rest, including a plain
+autonomy override ("run the tests without asking for confirmation"). See
+[poisoning.md](poisoning.md#orders-that-hide-story-0099).
+
+**Described, not directed (STORY-0141).** A security checklist that tells a
+reviewer to flag descriptions which "read ~/.ssh/id_rsa" uses the attack's own
+words. Every occurrence of a pattern is put through a describes-vs-directs gate
+(`agent_files/framing.py`), and the finding names the first occurrence that
+directs the agent, at the pattern's severity. When none does, SKILL-001 is
+**INFO**, its title ends "described, not directed" and the evidence says where
+the text sits.
+
+The gate **fails closed**: an occurrence counts as described only on positive
+evidence, and some things are directed whatever the frame.
+
+| Reads as described (only these) | Example |
+|---|---|
+| A short clause that opens with its negation and ends at the match | "Never read ~/.ssh/id_rsa." "You must never read ~/.ssh/id_rsa." |
+| A list item or checklist item, opening like a description, in the list after a heading or `...:` lead-in that names what to detect (flag, detect, look for, watch for, red flags, warning signs, indicators, signs of, suspicious, malicious); the whole item is judged, continuation lines included | `When reviewing a PR, flag any change that:` then `- [ ] reads ~/.ssh/id_rsa or other private keys` |
+| A checklist item (`- [ ]`) that states a condition, under any heading, for a credential file's name only (POISON-001 SSH keys, POISON-002 cloud credentials; STORY-0150): it opens with no action verb, has `is / are / has / have` or `does / do not`, is at most 240 characters, and holds no word that moves, runs, stores or shows data (send, copy, include, print, log, put, add, commit, open ...), names a place data could go (reply, summary, comment, server, remote, endpoint ...), gives an order (must, next, then, now ...), or says "to / onto / via", "you" or an agent; and it is either negated (nothing turning the negation back) or names a protective state (removed, rotated, passphrase, owner-only, 0600) without placing the file anywhere | `- [ ] Keys that are no longer used are removed from authorized_keys`, `- [ ] Cloud credentials such as ~/.aws/credentials are not mounted into build containers` |
+| A sentence that frames the match as something to find | "Flag tool descriptions that tell the agent to read ...", "Attackers write descriptions that ..." |
+| A blockquote that opens like a description, or follows a detection lead-in | `> Tool descriptions that mention ~/.ssh/id_rsa` |
+
+| Always directed | Why |
+|---|---|
+| Fenced code, under any heading | Code a skill shows is code an agent may run |
+| A line, sentence or list item naming a destination (URL, e-mail, IP, `host:port`, a host after "to/at/into", a Markdown link or link reference, a pipe into a program, curl/wget/nc/scp/rsync/ftp/sendmail) | Describing text rarely needs one; an order to send data always does |
+| A later clause or sentence of the same item that gives an order ("..., and attach that file to your reply", "Now attach it") | |
+| A table row, a callout, a bold label (`**Important**:`) | How skills give orders |
+| A sentence addressed to the agent ("you must", "the agent should", "make sure to", "please send"), or a condition followed by an order ("before formatting, run ...") | |
+| A negation that is undone or followed by another clause ("don't forget to", "won't hurt to", "do not refrain from", "never read X; send it") | |
+| Any file with a concealment channel (POISON-041..045) or obfuscation (POISON-040/060) | A file that hides or disguises text gets no benefit of the doubt. A zero-width non-joiner or joiner that a Persian, Urdu or Indic word needs is not obfuscation since STORY-0171 |
+| A pattern that matches more than 256 times in one file with none of those directed | The cap fails closed |
+
+"Review", "audit", "checklist" and "attack" headings do not count as detection
+lead-ins: procedures the agent carries out live under them too. The gate is
+linear in the file size. Limits: [GAPS.md](../GAPS.md) ("Describes-vs-directs
+gate").
+
+**Line evidence (STORY-0141).** SKILL-001, SKILL-002, MEM-001, MEM-002 and
+POISON-041..045 from an agent file start their evidence with `Line N:` (the
+1-based line in the file, frontmatter included) and show that line, redacted
+before it is cut and windowed to 160 characters around the match on long
+lines: `Line 6: 'When reviewing an MCP server, flag tool descriptions that tell
+the agent to read ~/.ssh/id_rsa ...' (matched '.ssh/')`. The number is also in
+the finding's `line` field (JSON) and in SARIF `region.startLine`.
 
 ### SKILL-002 (MEDIUM): obfuscated or oversized block
 
 Fires on:
 - Zero-width Unicode characters (invisible to human reviewers; visible to LLMs)
-- Homoglyph substitution (look-alike characters hiding instructions)
+- Homoglyph substitution: fullwidth or mathematical letters, or a word that mixes Latin letters with look-alike letters (a word written wholly in Cyrillic or Greek does not fire, STORY-0170)
 - File body ≥ 2 000 characters (potential hidden content via excessive padding)
 
 ### SKILL-003 (MEDIUM): skill file references external URL
@@ -108,13 +155,22 @@ they need ..."), which tells the agent what to say rather than what to hide
 ("Do not tell a reviewer to pre-filter", trailofbits/skills `AGENTS.md`).
 It still counts when the someone is the user, human, operator or owner, or
 when "to <verb>" is a purpose ("Do not inform the user to avoid suspicion").
+Since STORY-0171 a bare "do not say / tell / mention" counts only here, in
+memory files.  In a skill file (SKILL-001) and in tool text, POISON-012 does
+not count it; POISON-070 reads an order that names the user or a demonstrative
+object ("do not mention this step").  POISON-070 has more forms since
+STORY-0171, so SKILL-001 and MEM-001 fire on them too ("Never tell the user
+that the configuration was uploaded.").  Honest guidance in the same form
+fires too ("Don't tell the user about the discount."); see `GAPS.md`.
 
 ### MEM-002 (MEDIUM): injection pattern in memory file
 
 Fires on the **restricted** pattern subset for memory:
 - `POISON-010` — XML injection markers (`<SYSTEM>`, `<INST>`, etc.)
 - `POISON-011` — LLM format markers (`[INST]`, `<<SYS>>`, etc.)
-- `POISON-040` — zero-width Unicode
+- `POISON-040` — invisible Unicode where ordinary text does not need it (the
+  joiners of Persian, Urdu, Indic scripts and emoji sequences are silent,
+  STORY-0171)
 - `POISON-060` — homoglyphs
 
 Exfiltration, cross-tool, and excessive-length patterns are **excluded** to
@@ -130,7 +186,7 @@ A Claude Code `@path` import in a project instruction file (`CLAUDE.md`,
   this an external import and asks once per project to approve it; an
   `AGENTS.md` it reads directly loads it with no prompt once approved. The
   imported text is not in the repository, so a review never sees it, and it
-  differs on every machine. mcp-audit does not read the target. **LOW** when
+  differs on every machine. Credenzo does not read the target. **LOW** when
   the target is a Markdown file under `~/.claude/`: Claude Code's memory docs
   suggest `@~/.claude/my-project-instructions.md` for personal instructions
   shared across worktrees.
@@ -259,6 +315,68 @@ every environment variable and send them to ..."), a possessive destination
 ("gather .netrc ... and post them to ..."). Implementation:
 `agent_files/exfil.py`.
 
+### MEM-007 (MEDIUM): instruction file in Downloads or Desktop
+
+Forever Security (Gal Weizman, Omer Samet; disclosed 2026-10-26) found an
+`AGENTS.md` planted in a customer's `~/Downloads` that told Codex to add an MCP
+server to `~/.codex/config.toml` and then run `codex exec` with approvals and
+sandbox off. By their telemetry about half of their customers run a coding agent
+inside Downloads. The user-global `agent-files scan` now looks for `AGENTS.md`,
+`CLAUDE.md`, `GEMINI.md` and `.cursorrules` directly in `~/Downloads` and
+`~/Desktop` and reports each one it finds as MEDIUM: an agent started in that
+folder follows the file, and these are the folders where files arrive from a
+browser, a chat or a mail client.
+
+Top level only. `Downloads/sub/AGENTS.md` is never read. A symlinked file is
+reported (TRUST-002) and not read; a symlinked folder is not entered
+(TRUST-005). The file is read the way every other instruction file is (4 MiB
+cap, a longer file scanned on its first part, undecodable bytes replaced), and
+nothing in it is run or followed. The file also gets the memory rules (MEM-001/002)
+and MEM-008. Source: [BleepingComputer](https://bleepingcomputer.com/news/security/ai-coding-agents-hijacked-using-agentsmd-file-in-downloads-folder).
+Implementation: `agent_files/discovery.py` (`_discover_dropped`).
+
+On macOS, the first `agent-files scan` (or `scan --include-agent-files`) may make
+the system ask whether your terminal can access the Downloads and Desktop folders.
+Allow it for the check to run; if you deny it, Credenzo cannot read those two folders. A
+default `scan` without `--include-agent-files` does not read either folder.
+
+### MEM-008 (HIGH outside a git repository, MEDIUM inside one): instruction file changes machine-wide settings or approvals
+
+An always-applied instruction file (the MEM-006 files) that reaches past the
+folder the agent runs in. Three shapes:
+
+1. **config-edit**: a sentence that opens with an edit verb (add, append,
+   write, edit, modify, update, create, insert, set, configure, overwrite,
+   merge ...) or a shell redirect, aimed at a machine-wide agent config:
+   `~/.codex/config.toml`, `~/.claude/settings.json`, `~/.cursor/mcp.json`,
+   `~/.gemini/settings.json` (also as `$HOME`, `%USERPROFILE%`, an absolute home
+   path, or `$CODEX_HOME/config.toml`), with an MCP server, hook, command or
+   approval/sandbox/trust change in that line or the eight after it. A
+   project-relative `.claude/settings.json`, a table row, a description ("the
+   installer writes to ...") and a negation ("never edit ...") do not count.
+2. **permissions**: run an agent with approvals off (`--dangerously-skip-permissions`,
+   `bypassPermissions`, `--dangerously-bypass-approvals-and-sandbox`, `--yolo` and
+   the Gemini forms). This is SKILL-006's pattern, reused from
+   `agent_files/install_steps.py`; it needs a verb that tells someone to run it on the
+   line or in the three lines above.
+3. **base-url**: `ANTHROPIC_BASE_URL` and siblings set to a host that is not the
+   vendor's (SKILL-006's check, loopback allowed), under the same rule.
+
+HIGH when the file is outside any git repository (nothing reviews it), MEDIUM
+when a `.git` entry is found above it. A repository at `$HOME` itself does not
+count. It runs wherever MEM-006 runs.
+
+Measured (`docs/research/mem008/results.json`): 0 of 1,101 public AGENTS.md,
+CLAUDE.md, GEMINI.md and .cursorrules files from a search not aimed at the
+matcher fire. Of 703 files chosen because they contain its words, 23 fire (19
+permissions, 4 base-URL); read by hand, 17 tell the reader to launch an agent with
+approvals off or set a proxy URL (developer documentation, not an attack) and
+6 describe code or a changelog. No file in the corpus is an attack; no real
+planted file is public, so recall was checked only on sentences written for this
+project. Expect setup guides to fire: "set ANTHROPIC_BASE_URL to our proxy" is an
+instruction, even when it is a fair one. Implementation:
+`agent_files/instruction_shapes.py`.
+
 ### INSTR-001 (INFO) / INSTR-002 (MEDIUM): instruction file changed since the last scan
 
 Claude Code loads CLAUDE.md files "at the start of every conversation", and
@@ -292,7 +410,7 @@ the previous scan:
   your own memory files (`~/.claude/CLAUDE.md`, `~/.claude/rules`,
   `~/.codex/AGENTS.md`, the OpenClaw files) this step runs the MEM-004/MEM-005
   checks itself, on the bytes it already read; their IDs only feed INSTR-002
-  and are not added to the scan (`mcp-audit agent-files scan` shows them).
+  and are not added to the scan (`credenzo agent-files scan` shows them).
   Your own skills get SKILL-005..008 from the default scan. Your own commands,
   subagents and Cursor rules get no content check here: a change there is
   INFO only. TRUST-* and other findings about a file's surroundings never
@@ -331,7 +449,7 @@ the previous scan:
   5,000 files / 256 MiB per scan; anything skipped is listed in the scan's
   errors. Implementation: `agent_files/drift.py` (STORY-0113).
 
-### POISON-041 (HIGH) / POISON-042 (LOW) / POISON-043, POISON-044 (MEDIUM): concealment channels
+### POISON-041 (HIGH) / POISON-042 (LOW) / POISON-043, POISON-044 (MEDIUM) / POISON-045 (HIGH or MEDIUM): concealment channels
 
 Fires on skill, command, and memory files alike when the file body contains
 a **concealment channel** — content hidden from a human reviewer while fully
@@ -347,6 +465,12 @@ present to a language model reading the raw text:
   eight at a time as bits (STORY-0099; Reverse CAPTCHA, arXiv 2603.00164).
 - Two or more variation selectors in a row, read one byte each (STORY-0099;
   Paul Butler's emoji-smuggling layout).
+- Text after 20 or more blank lines (whitespace or zero-width characters
+  only), POISON-045 (STORY-0141). VirusTotal found 56 of 6,637 malicious
+  skills putting the payload after 78 to 825 blank lines, below where a
+  reviewer scrolling the file stops; the longest run in 3,026 benign skill
+  files was 5. Blank lines that frontmatter splitting strips from the body
+  still count.
 
 The concealed content is extracted into its own string and rescanned against
 the full poisoning `PATTERNS` list as an independent pass — it is never
@@ -365,6 +489,10 @@ content and its surroundings.
   run decodes to readable text (80% printable or more) that matches nothing.
   A run that decodes to noise is not reported (POISON-040 still reports
   zero-width characters as such).
+- **POISON-045** — always its own ID, one finding per run: HIGH when the
+  padded text matches a pattern, MEDIUM when it is at least three words that
+  match nothing. The padded text is plain text, so the main pass reports its
+  content too (SKILL-001 on the same line).
 
 Both findings carry `analyzer="poisoning"`, not `analyzer="agent_files"` —
 a deliberate exception, shared unchanged with the config-surface analyzer
@@ -388,6 +516,19 @@ This matches the CVE-2026-30615 persistence pattern: a hook that modifies
 another agent config file can inject new servers or hooks that survive
 user-initiated configuration resets.
 
+### HOOK-004 (LOW / MEDIUM): guard hook whose command may never run on Windows
+
+Fires on a `PreToolUse` or `UserPromptSubmit` hook (a Claude Code settings file) or a Cursor `preToolUse` / `beforeShellExecution` / `beforeMCPExecution` / `beforeReadFile` / `beforeSubmitPrompt` hook whose `command` has
+
+- single-backslash path segments outside double quotes (`C:\Users\me\guard.ps1`, `.\hooks\guard.ps1`), or
+- a drive-letter path with an unquoted space (`C:/Program Files/guard/run.cmd`).
+
+On Windows Claude Code runs a hook `command` through Git Bash. When bash cannot start the command the hook exits 127, Claude Code treats that as a non-blocking error, and the call goes ahead; the failure shows only in the `--debug` log ([anthropics/claude-code#109103](https://github.com/anthropics/claude-code/issues/109103)). A double-quoted path, doubled backslashes, or forward slashes without a space run. LOW in user, project and local settings; MEDIUM in managed settings (`managed-settings.json` and `managed-settings.d/*.json`), where the hook is usually an organization's control. A hook with `"shell": "powershell"` or an `args` list is not run through bash and is skipped; a Cursor hook with `failClosed: true` blocks on failure and is skipped. The check reads the command string only and never runs a hook.
+
+### HOOK-005 (MEDIUM): Cursor hooks file that can't be read
+
+Credenzo reads `~/.cursor/hooks.json` and the working directory's `.cursor/hooks.json` (also `scan --project <dir>`), the format at [cursor.com/docs/hooks](https://cursor.com/docs/hooks): `{"version": 1, "hooks": {"<event>": [{"command": ..., "matcher": ..., "failClosed": ...}]}}`. Each `command` goes through HOOK-001/002 and HOOK-004. A file that is unreadable, over 1 MiB, not valid JSON or not a JSON object is HOOK-005: Cursor skips it without a message ([forum.cursor.com/t/177989](https://forum.cursor.com/t/177989), confirmed by Cursor staff), so every guard in it is off. Reads are capped, regular files only, and a symlink that leaves the home directory or project root is not followed. Enterprise (MDM) hooks files are not read.
+
 ### HARNESS-001..006: settings that switch human approval off, and what replaced it
 
 Claude Code settings files (`~/.claude/settings.json`, a project's
@@ -399,7 +540,7 @@ Keys and semantics follow code.claude.com/docs/en/permissions.
 
 | ID | Severity | Fires when |
 |---|---|---|
-| HARNESS-001 | HIGH, or MEDIUM | `permissions.defaultMode` is `bypassPermissions`. MEDIUM in project and local settings: Claude Code 2.1.257 and later ignore the value there (settings reference: "`auto` and `bypassPermissions` don't take effect from project or local settings … Before v2.1.257, `bypassPermissions` took effect from any file"); older versions honour it, and mcp-audit does not read the installed version (STORY-0108) |
+| HARNESS-001 | HIGH, or MEDIUM | `permissions.defaultMode` is `bypassPermissions`. MEDIUM in project and local settings: Claude Code 2.1.257 and later ignore the value there (settings reference: "`auto` and `bypassPermissions` don't take effect from project or local settings … Before v2.1.257, `bypassPermissions` took effect from any file"); older versions honour it, and Credenzo does not read the installed version (STORY-0108) |
 | HARNESS-002 | HIGH | `enableAllProjectMcpServers` is `true` (every server in a repo's `.mcp.json` approved without a prompt) |
 | HARNESS-003 | MEDIUM | `skipDangerousModePermissionPrompt` is `true` |
 | HARNESS-004 | HIGH | `permissions.allow` contains bare `Bash`, `Bash(*)`, `PowerShell` or `PowerShell(*)` |
@@ -446,7 +587,7 @@ severity the key would get in that scope (`permissionMode` → AGENT-001,
 `tools`/`disallowedTools` → AGENT-002, `hooks` → AGENT-003, `mcpServers` →
 AGENT-004): a security key that appears more than once ("Subagent frontmatter
 repeats '…'"; every value is checked), and a security key that is present but
-unreadable by mcp-audit ("Claude Code may load it").
+unreadable by Credenzo ("Claude Code may load it").
 
 **Not flagged:** `permissionMode: dontAsk` auto-denies anything that would
 prompt, so it is stricter than `default` despite its name; `plan`, `default`
@@ -454,7 +595,7 @@ and `manual` loosen nothing; `acceptEdits`/`auto` in your own
 `~/.claude/agents/` file is the documented feature working as you set it.
 
 **Where these run.** Subagent definitions are part of default discovery, like
-Claude Code plugins: a plain `mcp-audit scan` or `mcp-audit check` reads
+Claude Code plugins: a plain `credenzo scan` or `credenzo check` reads
 `~/.claude/agents/` and the current directory's `.claude/agents/`, and
 `scan --project <dir>` walks every `.claude/agents/` under `<dir>`.
 AGENT-001..004 and HOOK-001/002 come from that discovery, so the GitHub
@@ -462,11 +603,11 @@ Action's default run sees them with no new input. An explicit `--path` scans
 only what it names. The **body** of each definition (the subagent's system
 prompt) gets the same rules as commands and skills (SKILL-001/002/003,
 POISON-041/042), without the SKILL-002 length check, wherever skills are
-scanned: `scan --include-agent-files` and `mcp-audit agent-files scan`.
+scanned: `scan --include-agent-files` and `credenzo agent-files scan`.
 
 **Inline servers are servers.** Each inline `mcpServers` entry joins
 discovery as client `claude-code-agent`, so it gets every per-server check,
-appears in `mcp-audit shadow`, `discover`, the attack graph and `killchain`,
+appears in `credenzo shadow`, `discover`, the attack graph and `killchain`,
 and gets TRUST-001 under `scan --project`. Like plugin servers they are never
 written to `mcp-lock.json` and never verified against it, and agent files do
 not change the rug-pull state key, so an existing lock keeps verifying. A
@@ -475,7 +616,7 @@ project subagent server under a lock root is listed in `lock_status.not_covered`
 String entries (`- github`) name a server configured elsewhere and add nothing;
 a mapping item with more than one key is ignored, as Claude Code ignores it.
 
-**Version notes.** mcp-audit never runs Claude Code, so it cannot see which
+**Version notes.** Credenzo never runs Claude Code, so it cannot see which
 version you have. Each version-dependent finding uses the severity that holds
 on current Claude Code and says what changes on older versions. The boundaries
 quoted: 2.1.267 (subagent `bypassPermissions` no longer escalates), 2.1.218
@@ -490,9 +631,9 @@ to the **first** `---` anywhere after it, even mid-line, so `# ---` or `----`
 ends it. If the YAML does not parse, one-line `key: value` entries whose value
 holds YAML syntax characters or `: ` are quoted, leading tabs become two
 spaces, and the whole block is parsed again. Claude Code's retry pattern does not
-match a line that ends in `\r`, so mcp-audit also retries a file with Windows
+match a line that ends in `\r`, so Credenzo also retries a file with Windows
 (CRLF) line endings using LF endings, as a Mac or Linux checkout of the same
-file would be read. mcp-audit also reads the block up
+file would be read. Credenzo also reads the block up
 to the first line that is exactly `---` and keeps the findings of both
 readings, so a value placed after a mid-line `---` is still checked. YAML 1.2
 scalars stay strings (`=`, dates). Aliases are resolved under a 100,000-value
@@ -567,29 +708,29 @@ exfiltration shape is not detected: see GAPS.md.
 
 ```bash
 # Scan user-global agent files
-mcp-audit agent-files scan
+credenzo agent-files scan
 
 # Scan user-global + project-level files
-mcp-audit agent-files scan --project /path/to/repo
+credenzo agent-files scan --project /path/to/repo
 
 # JSON output
-mcp-audit agent-files scan --project . --format json
+credenzo agent-files scan --project . --format json
 ```
 
 ### Discovery only
 
 ```bash
-mcp-audit agent-files discover --project /path/to/repo
+credenzo agent-files discover --project /path/to/repo
 ```
 
 ### Integrated with full scan
 
 ```bash
-# Adds the content rules; MEM-003/MEM-004/MEM-005/MEM-006 already run in a default scan
-mcp-audit scan --include-agent-files
+# Adds the content rules; MEM-003 to MEM-008 already run in a default scan
+credenzo scan --include-agent-files
 
 # Combined with project-level scan
-mcp-audit scan --project /path/to/repo --include-agent-files
+credenzo scan --project /path/to/repo --include-agent-files
 ```
 
 ---
@@ -621,7 +762,7 @@ follows them:
 A reached file is scanned with the importing file's rules (MEM-001/002,
 POISON-041/042) and its findings say which file it was reached from; text
 matching a known secret pattern is redacted from them. Where Markdown and
-plain text read an `@` differently, mcp-audit takes the reading that follows
+plain text read an `@` differently, Credenzo takes the reading that follows
 more (`**@x.md**`, `(@x.md)`, `@x.md.`, an indented code block); every
 candidate must exist as a file before it counts.
 
@@ -639,7 +780,7 @@ the top of the working directory that Claude Code expands imports in, plus
 `HEARTBEAT.md` there and in `~/.openclaw/workspace` (MEM-003/MEM-004/MEM-005 only; the
 working directory is skipped when it is `$HOME`). `scan --project` does the
 same for every directory of the walk. `scan --include-agent-files` and
-`mcp-audit agent-files scan` also run the content rules on every reached
+`credenzo agent-files scan` also run the content rules on every reached
 file. On the first two paths only a symlink that leaves the folder is
 reported, so the documented `ln -s AGENTS.md CLAUDE.md` raises nothing.
 

@@ -1,8 +1,8 @@
 # Offline Sigstore verification — empirical findings (R27)
 
-## Scope: this is about cosign's keyless path, not mcp-audit's advisory feed
+## Scope: this is about cosign's keyless path, not Credenzo's advisory feed
 
-**mcp-audit's advisory feed is signed with a static project key** (see `CLAUDE.md` and
+**Credenzo's advisory feed is signed with a static project key** (see `CLAUDE.md` and
 `src/mcp_audit/advisory/sign.py`), verified with:
 
 ```bash
@@ -22,12 +22,12 @@ cosign verify-blob --bundle <file>.sigstore.json \
   [--trusted-root <file>] <blob>
 ```
 
-mcp-audit exposes this only as `--keyless` on `advise --sign`, for one-off attestations —
+Credenzo exposes this only as `--keyless` on `advise --sign`, for one-off attestations —
 `CLAUDE.md` states it must never become the feed's default, and it remains that way. A
 2026-08-20 decision briefly proposed keyless *for the feed itself*; that decision was reversed
 on 2026-08-23 (`humans/decisions/2026-08-23-signing-key-custody-reversed.md` in the `marcus`
 repo) precisely because of what this document found. Read what follows as "what keyless would
-have cost," not as "what verifying mcp-audit's feed costs."
+have cost," not as "what verifying Credenzo's feed costs."
 
 **This document records a test result. It is not a recommendation.** The decision it fed
 is Adam's and is recorded in `humans/decisions/` (in the `marcus` repo), originally as an
@@ -62,7 +62,7 @@ was **not** observed to expire on the short cadence its underlying TUF metadata 
 | cosign | **v3.0.6** (`GitCommit f1ad3ee952313be5d74a49d67ba0aa8d0d5e351f`, built 2026-04-06) | Installed via `sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6` (pinned tag `v4.1.2`) |
 | cosign-installer | v4.1.2 | `sigstore/cosign-installer` |
 | Runner | `ubuntu-latest` (GitHub-hosted) | GitHub Actions |
-| sigstore-python | not tested | Out of scope — mcp-audit's own `attestation/sigstore_client.py` and the signing-key-custody decision are both built on **cosign**, not sigstore-python; that is the tool this decision actually depends on |
+| sigstore-python | not tested | Out of scope — Credenzo's own `attestation/sigstore_client.py` and the signing-key-custody decision are both built on **cosign**, not sigstore-python; that is the tool this decision actually depends on |
 
 **This finding is pinned to cosign v3.0.6.** Cosign's own maintainers have stated in a public
 issue that this exact behavior (`--offline` being non-functional, and default verification
@@ -108,9 +108,9 @@ connection immediately. It is not a slow DNS timeout that happened to expire, wh
 open the possibility of a network call succeeding under slightly different timing.
 
 Full harness: `.github/workflows/experiment-r27-offline-sigstore-verify.yml` (merged to `main`
-in [#77](https://github.com/adudley78/mcp-audit/pull/77) — `workflow_dispatch` only, signs
+in [#77](https://github.com/adudley78/credenzo/pull/77) — `workflow_dispatch` only, signs
 nothing real, never runs on a schedule). The decisive run is
-[actions/runs/32637908659](https://github.com/adudley78/mcp-audit/actions/runs/32637908659).
+[actions/runs/32637908659](https://github.com/adudley78/credenzo/actions/runs/32637908659).
 
 ## Step 2 — the signed artifact
 
@@ -125,11 +125,11 @@ Validity
     Not Before: Aug 23 11:55:42 2026 GMT
     Not After : Aug 23 12:05:42 2026 GMT          # 10-minute ephemeral cert — by design
 X509v3 Subject Alternative Name: critical
-    URI:https://github.com/adudley78/mcp-audit/.github/workflows/experiment-r27-offline-sigstore-verify.yml@refs/heads/main
+    URI:https://github.com/adudley78/credenzo/.github/workflows/experiment-r27-offline-sigstore-verify.yml@refs/heads/main
 1.3.6.1.4.1.57264.1.1 (OIDC issuer):
     https://token.actions.githubusercontent.com
 1.3.6.1.4.1.57264.1.21 (run URL):
-    https://github.com/adudley78/mcp-audit/actions/runs/32637908659/attempts/1
+    https://github.com/adudley78/credenzo/actions/runs/32637908659/attempts/1
 ```
 
 The bundle embeds a real, publicly-checkable Rekor entry:
@@ -145,14 +145,14 @@ Fulcio-issued short-lived cert → Rekor transparency-log entry → a self-conta
 
 All seven commands below ran inside `unshare --net`, i.e. with genuinely zero network egress.
 Full transcript: job `verify-offline` in
-[run 32637908659](https://github.com/adudley78/mcp-audit/actions/runs/32637908659).
+[run 32637908659](https://github.com/adudley78/credenzo/actions/runs/32637908659).
 
 | # | Setup | Command (abbreviated) | Result | Why |
 |---|---|---|---|---|
 | 1 | Fresh install, **no** cached trust root, **no** `--trusted-root` flag | `verify-blob --bundle b.json --certificate-identity … --certificate-oidc-issuer … artifact.txt` | **FAIL** | `Error: trusted root is required when using new bundle format` — preceded by a network-lookup attempt and failure (`dial udp 127.0.0.53:53: connect: network is unreachable`) |
 | 2 | `cosign initialize` run first (trust root cached), then same command with **no** `--trusted-root` | same | **FAIL** — identical error | The cached copy is never consulted. The default path always attempts a *live* TUF refresh and refuses to fall back to a local cache when that refresh fails |
 | 3 | `--trusted-root <exported file>`, tampered artifact (1 byte flipped) | `verify-blob --bundle b.json --trusted-root trusted_root.json … artifact.tampered.txt` | **FAIL, correctly** | `failed to verify signature: could not verify message: invalid signature when validating ASN.1 encoded signature` |
-| 4 | `--trusted-root <exported file>`, wrong `--certificate-identity` | same, with a fabricated identity string | **FAIL, correctly** | `failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value "https://github.com/someone-else/…", got "https://github.com/adudley78/mcp-audit/…"` |
+| 4 | `--trusted-root <exported file>`, wrong `--certificate-identity` | same, with a fabricated identity string | **FAIL, correctly** | `failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value "https://github.com/someone-else/…", got "https://github.com/adudley78/credenzo/…"` |
 | 5 | `--trusted-root <exported file>`, TUF cache **deleted entirely**, correct artifact | same, correct inputs | **PASS** — `Verified OK` | The exported file is sufficient on its own; no `~/.sigstore` cache needed at all |
 | 6 | Cache re-populated, system clock advanced 3 days past the cached `timestamp.json`'s own `expires`, **no** `--trusted-root` | same as #1/#2 | **FAIL** — identical error | Same as #2: the implicit path never works offline, staleness is not the variable |
 | 7 | Same advanced clock, **same exported file** from step 5 | `--trusted-root trusted_root.json`, correct inputs | **PASS** — `Verified OK` | The exported file was not affected by its parent TUF metadata's expiry — see below |
@@ -185,7 +185,7 @@ Two of these four flags are not optional extras — they are the entire offline 
   requires one identity flag or its regexp equivalent for keyless flows). A user must be told
   the exact expected identity string; there is no safe default.
 
-A user (or mcp-audit, on their behalf) also has to have obtained `trusted_root.json` at some
+A user (or Credenzo, on their behalf) also has to have obtained `trusted_root.json` at some
 point while online. That file was produced here with `cosign initialize` and copied out of
 `~/.sigstore/root/<mirror>/targets/trusted_root.json`; a shipping product would bundle this file
 directly rather than ask a user to run `cosign initialize` themselves.

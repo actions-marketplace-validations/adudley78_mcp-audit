@@ -1,4 +1,4 @@
-"""One-page security verdict formatter for `mcp-audit check`."""
+"""One-page security verdict formatter for `credenzo check`."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from mcp_audit.exploit import signals
 from mcp_audit.gateways import GATEWAY_UPSTREAM_CLIENTS
 from mcp_audit.models import Finding, ScanResult, Severity
 from mcp_audit.registration.models import RegistrationConfig
+from mcp_audit.scoring import INVENTORY_ONLY_IDS
 
 # ── Severity colour map (Rich markup) ─────────────────────────────────────────
 
@@ -22,7 +23,7 @@ _SEVERITY_COLORS: dict[Severity, str] = {
 }
 
 # ── Auto-fixable finding IDs ───────────────────────────────────────────────────
-# These IDs map to remediations that `mcp-audit fix --apply` can handle.
+# These IDs map to remediations that `credenzo fix --apply` can handle.
 
 _AUTO_FIXABLE: frozenset[str] = frozenset(
     {
@@ -42,19 +43,31 @@ _AUTO_FIXABLE: frozenset[str] = frozenset(
 
 _HINTS: dict[str, str] = {
     # Credentials
-    "CRED-001": "Run `mcp-audit fix --apply` to redact automatically.",
-    "CRED-002": "Run `mcp-audit fix --apply` to redact automatically.",
-    "CRED-003": "Run `mcp-audit fix --apply` to redact automatically.",
+    "CRED-001": "Run `credenzo fix --apply` to redact automatically.",
+    "CRED-002": "Run `credenzo fix --apply` to redact automatically.",
+    "CRED-003": "Run `credenzo fix --apply` to redact automatically.",
+    "CRED-004": (
+        "Rotate the secret, then delete the permission rule that holds it and"
+        " re-approve the command with the secret in an environment variable."
+    ),
+    "CRED-005": (
+        "Rotate the secret: deleting the rule does not remove it from git"
+        " history, and every clone already has it."
+    ),
+    "CRED-006": (
+        "Add **/.claude/ to .dockerignore (or .claude/ to .npmignore), rotate any"
+        " secret the file held, and rebuild or republish."
+    ),
     # Transport
-    "TRANSPORT-001": "Run `mcp-audit fix --apply` to upgrade to HTTPS automatically.",
+    "TRANSPORT-001": "Run `credenzo fix --apply` to upgrade to HTTPS automatically.",
     "TRANSPORT-002": "Bind this server to 127.0.0.1 (localhost) instead of 0.0.0.0.",
     "TRANSPORT-003": "Host this server over HTTPS to encrypt traffic in transit.",
     "TRANSPORT-004": (
         "Enable TLS certificate validation — do not set rejectUnauthorized: false."
     ),
     # Supply chain / typosquatting
-    "SC-001": "Run `mcp-audit fix --apply` to replace with the verified package name.",
-    "SC-002": "Run `mcp-audit fix --apply` to replace with the verified package name.",
+    "SC-001": "Run `credenzo fix --apply` to replace with the verified package name.",
+    "SC-002": "Run `credenzo fix --apply` to replace with the verified package name.",
     "SC-003": "Verify this package name against the official MCP registry before use.",
     "SC-007": (
         "This name copies a known package without its scope. Switch the launch "
@@ -63,6 +76,14 @@ _HINTS: dict[str, str] = {
     "SC-009": (
         "Check the pinned release's date against the fix on the package "
         "registry (npm: `npm view <pkg> time`); if it predates the fix, upgrade."
+    ),
+    "SC-010": (
+        "Archived upstream: move to the successor the finding names, or to a "
+        "maintained server for the same service."
+    ),
+    "SC-011": (
+        "npx ran a release OSV lists as malicious: follow the advisory, rotate "
+        "credentials, then delete its folder under the npm cache's _npx."
     ),
     "SC-008": (
         "OSV lists malicious releases of this package; follow the finding: "
@@ -205,6 +226,27 @@ _HINTS: dict[str, str] = {
     "MANAGED-005": (
         "Add serverUrl and serverCommand allowlist entries; names alone admit"
         " any server."
+    ),
+    "MANAGED-006": (
+        "Deploy Claude Code policy through MDM, the HKLM registry key or a"
+        " root-owned managed settings file; HKCU and user-writable files can be"
+        " changed by the user."
+    ),
+    "MANAGED-007": (
+        "Fix the profile or HKLM value so it holds a JSON object of settings;"
+        " Claude Code won't start on it."
+    ),
+    "EXTPOL-001": (
+        "Check the editor's extension allowlist is the one you intend and is"
+        " deployed as the AllowedExtensions policy."
+    ),
+    "EXTPOL-002": (
+        "Deploy the allowlist as the AllowedExtensions policy (Group Policy, MDM"
+        " or /etc/vscode/policy.json); a user setting can be changed."
+    ),
+    "EXTPOL-003": (
+        'Replace "*": true in the AllowedExtensions policy with the publishers'
+        " you approve."
     ),
     "REACH-001": (
         "Add Read deny rules for these files to ~/.claude/settings.json, or set"
@@ -349,7 +391,7 @@ _HINTS: dict[str, str] = {
     # Baseline drift
     "DRIFT": (
         "Review this change. If intentional,"
-        " run `mcp-audit baseline save` to update your baseline."
+        " run `credenzo baseline save` to update your baseline."
     ),
     # Attestation
     "ATTEST": (
@@ -359,17 +401,17 @@ _HINTS: dict[str, str] = {
     # Lock (mcp-lock.json drift — STORY-0070)
     "LOCK-001": (
         "This server's config no longer matches the lock."
-        " Review the change, then run `mcp-audit lock --accept`."
+        " Review the change, then run `credenzo lock --accept`."
     ),
     "LOCK-002": (
         "This server is not in the lock."
-        " Run `mcp-audit lock` to approve it (or `lock --accept` after review)."
+        " Run `credenzo lock` to approve it (or `lock --accept` after review)."
     ),
     "LOCK-003": (
         "This server is in the lock but no longer in your config."
-        " If the removal was intended, run `mcp-audit lock --accept`."
+        " If the removal was intended, run `credenzo lock --accept`."
     ),
-    "LOCK-004": "Run `mcp-audit fix --apply` to re-pin to the locked version.",
+    "LOCK-004": "Run `credenzo fix --apply` to re-pin to the locked version.",
     "LOCK-005": (
         "The lock file itself looks tampered or corrupted."
         " Inspect `git diff mcp-lock.json` before trusting it."
@@ -377,36 +419,50 @@ _HINTS: dict[str, str] = {
     # Tool definitions (`lock --verify --connect` — STORY-0086)
     "LOCK-006": (
         "This server now offers tools the lock never approved."
-        " Review them, then run `mcp-audit lock --accept --connect`."
+        " Review them, then run `credenzo lock --accept --connect`."
     ),
     "LOCK-007": (
         "A tool's schema or annotations changed since the lock."
-        " Review the change, then run `mcp-audit lock --accept --connect`."
+        " Review the change, then run `credenzo lock --accept --connect`."
     ),
     "LOCK-008": (
         "A tool's description changed since the lock; read the new text"
-        " (`mcp-audit scan --connect` checks it), then re-lock with --connect."
+        " (`credenzo scan --connect` checks it), then re-lock with --connect."
     ),
     "LOCK-009": (
-        "A locked tool is gone. If expected, run `mcp-audit lock --accept --connect`."
+        "A locked tool is gone. If expected, run `credenzo lock --accept --connect`."
     ),
     # lock_version 2 (STORY-0116)
     "LOCK-010": (
         "The registry's `latest` or deprecation notice changed since the lock;"
-        " informational. Re-lock with `mcp-audit lock --accept` to record it."
+        " informational. Re-lock with `credenzo lock --accept` to record it."
     ),
     "LOCK-011": (
         "A section of mcp-lock.json changed without its digest. Inspect"
         " `git diff mcp-lock.json`; re-run whichever tool wrote that section."
     ),
     "LOCK-012": (
-        "Something reformatted mcp-lock.json. Run `mcp-audit lock --accept` to"
+        "Something reformatted mcp-lock.json. Run `credenzo lock --accept` to"
         " rewrite it canonically."
     ),
     "LOCK-013": (
         "Move the credential out of the command line into an environment"
         " variable the server reads (`env` in the config); the lock keeps it"
         " out of mcp-lock.json but cannot see it change."
+    ),
+    "LOCK-014": (
+        "A guardrail file in this repository allows more than mcp-lock.json"
+        " records. Revert it (`git diff`), or run `credenzo lock --accept` if the"
+        " change was intended and reviewed."
+    ),
+    # Guardrail drift (STORY-0143)
+    "GUARD-001": (
+        "If you didn't loosen this setting, revert the file (`git diff` in a"
+        " repository) and find what wrote it; if you did, the next scan accepts it."
+    ),
+    "GUARD-002": (
+        "A managed settings file changed. If your administrator or MDM didn't"
+        " change it, ask them."
     ),
     # Instruction-file reach (STORY-0098)
     "MEM-003": (
@@ -435,6 +491,15 @@ _HINTS: dict[str, str] = {
         "Don't run an agent in this folder until the line that sends secrets out is"
         " removed; if one already ran here, rotate what it could read."
     ),
+    # Dropped instruction files (STORY-0155)
+    "MEM-007": (
+        "If you didn't put this file here, delete it, and don't start a coding"
+        " agent in this folder."
+    ),
+    "MEM-008": (
+        "Don't follow the instruction; remove it unless you wrote it. If an agent"
+        " already ran here, check the config file it names for entries you didn't add."
+    ),
     "POISON-043": (
         "Remove the invisible zero-width characters; decoded, they spell text."
     ),
@@ -458,12 +523,19 @@ _HINTS: dict[str, str] = {
 
 #: Clients whose configs ``fix`` never edits.
 #: MCP gateway upstreams (STORY-0111) live in the gateway's own file and
-#: format, which ``fix`` does not write.
-_NOT_FIXED_CLIENTS = frozenset({"claude-code-skill"}) | GATEWAY_UPSTREAM_CLIENTS
+#: format, which ``fix`` does not write.  A Claude Code local-scope server
+#: (STORY-0175) sits under ``projects.<path>`` in ``~/.claude.json``, which
+#: ``fix`` does not edit.
+_NOT_FIXED_CLIENTS = (
+    frozenset(
+        {"claude-code-skill", "claude-code-local", "opencode", "opencode-project"}
+    )
+    | GATEWAY_UPSTREAM_CLIENTS
+)
 
 
 def _is_auto_fixable(finding: Finding) -> bool:
-    """True when ``mcp-audit fix`` can remediate *finding* in place.
+    """True when ``credenzo fix`` can remediate *finding* in place.
 
     ``fix`` edits MCP JSON config files only, so an auto-fixable ID found in
     another file (a CRED-001 in ``.gemini/.env``, STORY-0090) is not, nor one
@@ -493,7 +565,7 @@ def _remediation_hint(finding: Finding) -> str:
         if finding.id.startswith("CRED-"):
             return (
                 "Move the secret out of this file into your shell or a credential"
-                " manager, then rotate it (`mcp-audit fix` edits MCP JSON configs"
+                " manager, then rotate it (`credenzo fix` edits MCP JSON configs"
                 " only)."
             )
         sentences = finding.remediation.split(". ")
@@ -545,7 +617,7 @@ def print_check_results(
     - Optional registration line (when *registration* is provided)
     - Up to :data:`MAX_FINDINGS_SHOWN` findings (highest severity first)
     - Per-finding remediation hints
-    - Footer with ``mcp-audit fix`` and ``mcp-audit scan`` guidance
+    - Footer with ``credenzo fix`` and ``credenzo scan`` guidance
 
     Args:
         result: Completed scan result from :func:`~mcp_audit.scanner.run_scan`.
@@ -562,9 +634,12 @@ def print_check_results(
     grade_style = _grade_color(grade)
 
     console.print()
-    console.print(Rule("[bold]mcp-audit — Security Check[/bold]"))
+    console.print(Rule("[bold]Credenzo — Security Check[/bold]"))
 
-    if not result.findings:
+    # Inventory-only findings (scoring.INVENTORY_ONLY_IDS) describe a state that
+    # is fine; they are not issues and stay out of the verdict.
+    reportable = [f for f in result.findings if f.id not in INVENTORY_ONLY_IDS]
+    if not reportable:
         console.print()
         console.print(
             f"  Grade: [{grade_style}]{grade}[/{grade_style}]  ✓ No issues found"
@@ -572,6 +647,7 @@ def print_check_results(
         if registration:
             _print_registered_as(console, registration)
         _print_lock_line(console, result)
+        _print_wrap_line(console, result)
         console.print()
         console.print("  Your MCP configuration looks clean.")
         console.print()
@@ -587,6 +663,7 @@ def print_check_results(
     if registration:
         _print_registered_as(console, registration)
     _print_lock_line(console, result)
+    _print_wrap_line(console, result)
     console.print()
 
     # ── Attack path warning ───────────────────────────────────────────────────
@@ -596,14 +673,14 @@ def print_check_results(
     if grade == "F" and has_attack_paths:
         console.print(
             "  [bold red]⛔ Active attack path detected.[/bold red]"
-            "  Run [bold]mcp-audit scan[/bold] for full details."
+            "  Run [bold]credenzo scan[/bold] for full details."
         )
         console.print()
 
     # ── Findings list ─────────────────────────────────────────────────────────
     # KEV first, then severity, then EPSS (STORY-0124); stable otherwise.
     sorted_findings = sorted(
-        result.findings,
+        reportable,
         key=lambda f: signals.priority_key(f, _SEVERITY_ORDER.index(f.severity)),
     )
 
@@ -630,7 +707,7 @@ def print_check_results(
 
     if remainder > 0:
         console.print(
-            f"  [dim]… and {remainder} more — run [bold]mcp-audit scan[/bold]"
+            f"  [dim]… and {remainder} more — run [bold]credenzo scan[/bold]"
             " to see all.[/dim]"
         )
         console.print()
@@ -653,16 +730,16 @@ def print_check_results(
         ids_str = ", ".join(fixable_ids)
         n_word = "finding" if fixable_shown == 1 else "findings"
         console.print(
-            f"  → Run [bold]mcp-audit fix --apply[/bold] to auto-remediate "
+            f"  → Run [bold]credenzo fix --apply[/bold] to auto-remediate "
             f"[{ids_str}] ({fixable_shown} {n_word})"
         )
         console.print()
 
     # ── Footer ────────────────────────────────────────────────────────────────
     console.print(Rule())
-    console.print("[dim]To see all findings:  mcp-audit scan[/dim]")
+    console.print("[dim]To see all findings:  credenzo scan[/dim]")
     if fixable_shown > 0:
-        console.print("[dim]To apply auto-fixes:  mcp-audit fix --apply[/dim]")
+        console.print("[dim]To apply auto-fixes:  credenzo fix --apply[/dim]")
 
 
 def _print_lock_line(console: Console, result: ScanResult) -> None:
@@ -692,7 +769,7 @@ def _print_lock_line(console: Console, result: ScanResult) -> None:
     else:
         console.print(
             f"  [yellow]Lock:[/yellow] {status.findings} finding(s) across "
-            f"{n} locked {server_word}{not_verified} — see `mcp-audit lock --verify`."
+            f"{n} locked {server_word}{not_verified} — see `credenzo lock --verify`."
         )
     for key in status.unresolved_entries:
         console.print(
@@ -710,6 +787,24 @@ def _print_lock_line(console: Console, result: ScanResult) -> None:
             " from subagent definitions, skill folders or MCP gateway configs"
             " not covered by mcp-lock.json (AGENT-004, SKILL-006)."
         )
+
+
+def _print_wrap_line(console: Console, result: ScanResult) -> None:
+    """Print how many local servers launch through ``credenzo run``.
+
+    Silent until at least one server is wrapped (EPIC-0009 Story 1.2), so
+    nobody who hasn't used ``credenzo wrap`` sees a new line.
+    """
+    from mcp_audit.runtime.wrapping import wrap_status  # noqa: PLC0415
+
+    wrapped, local, modes = wrap_status(result.servers)
+    if not wrapped:
+        return
+    by_mode = ", ".join(f"{count} {mode}" for mode, count in sorted(modes.items()))
+    line = f"  [dim]Launch gate: {wrapped} of {local} local servers wrapped ({by_mode})"
+    if wrapped < local:
+        line += f"; {local - wrapped} not wrapped — `credenzo wrap`"
+    console.print(line + "[/dim]")
 
 
 def _print_registered_as(console: Console, registration: RegistrationConfig) -> None:

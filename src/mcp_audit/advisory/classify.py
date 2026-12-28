@@ -1,10 +1,10 @@
-"""Classification of mcp-audit findings into advisory taxonomy.
+"""Classification of Credenzo findings into advisory taxonomy.
 
 Three orthogonal questions are answered here, one function each:
 
 ``finding_class_for``
     Which vulnerability class does this finding belong to? The three classes that
-    ``mcp-audit fix`` remediates (``hardcoded-secret``, ``excessive-scope``,
+    ``credenzo fix`` remediates (``hardcoded-secret``, ``excessive-scope``,
     ``command-injection``) are named in :mod:`mcp_audit.advisory.schema`; the rest
     of the taxonomy lives here because it exists only to label advisories.
 
@@ -72,7 +72,9 @@ NON_ADVISORY_IDS: Final[frozenset[str]] = frozenset(
         # not itself a vulnerability
         "MOD-005",  # Claude Code mod inventory (STORY-0085) — neutral, not a defect
         "SC-009",  # pinned version not comparable with the recorded fix
+        "SC-010",  # archived upstream: a maintenance status, not a flaw (STORY-0140)
         # (STORY-0105) — INFO "undecidable", asserts no affected release
+        "SC-011",  # an npx cache hit on a package OSV already published (STORY-0158)
         "HARNESS-007",  # enabledMcpjsonServers inventory (STORY-0090) — INFO;
         # Claude Code writes it when you approve a server, not a defect by itself
         "INSTR-001",  # instruction file changed since the last scan (STORY-0113) —
@@ -92,11 +94,24 @@ NON_ADVISORY_IDS: Final[frozenset[str]] = frozenset(
         "LOCK-012",  # lock file reformatted, content intact (STORY-0116)
         "LOCK-013",  # launch line carries a credential the lock redacts
         # (STORY-0118); a deployment note, not a vulnerability in a package
+        "GUARD-001",  # an agent guardrail got weaker since the last scan
+        # (STORY-0143) — local state about this machine, not a package defect
+        "GUARD-002",  # a managed settings file changed (STORY-0143) — INFO
+        "LOCK-014",  # a repository guardrail file got weaker than the lock
+        # records (STORY-0143) — deployment drift, not a package defect
         "MANAGED-001",  # managed MCP policy inventory (STORY-0112) — INFO
         "MANAGED-002",  # server the managed policy keeps from loading — dead
         # config, the policy working as intended, not a vulnerability
         "MANAGED-003",  # managed settings without MCP policy — organisation
         # posture with no package or server to attach an advisory to
+        "MANAGED-006",  # Claude Code policy only where the user can change it
+        # (STORY-0144) — one machine's deployment, never a package
+        "MANAGED-007",  # admin policy source that is not a settings object
+        # (STORY-0144) — operational note about one machine
+        "EXTPOL-001",  # editor extension allowlist inventory (STORY-0144)
+        "EXTPOL-002",  # allowlist set only in user settings — one machine's
+        "EXTPOL-003",  # policy that allows everything — one machine's
+        # deployment posture, no package or server to attach an advisory to
         "REACH-001",  # credential files a Claude Code session can read
         "REACH-002",  # Claude Code login store readable by other accounts
         "REACH-003",  # .env files with no Read deny rule (STORY-0114) — all
@@ -131,10 +146,13 @@ def is_advisable(finding_id: str) -> bool:
 
 # Exact finding IDs whose class is not implied by their prefix. Checked first.
 _CLASS_BY_ID: Final[dict[str, str]] = {
-    # The three classes `mcp-audit fix` remediates.
+    # The three classes `credenzo fix` remediates.
     "CRED-001": "hardcoded-secret",
     "CRED-002": "hardcoded-secret",
     "CRED-003": "hardcoded-secret",
+    "CRED-004": "hardcoded-secret",
+    "CRED-005": "hardcoded-secret",
+    "CRED-006": "hardcoded-secret",
     "CFHYG-003": "hardcoded-secret",
     "COMM-008": "hardcoded-secret",
     "COMM-009": "hardcoded-secret",
@@ -174,6 +192,8 @@ _CLASS_BY_ID: Final[dict[str, str]] = {
     "COMM-031": "missing-authentication",
     "COMM-033": "untrusted-config-origin",
     "COLLIDE-001": "tool-collision",
+    "COLLIDE-002": "tool-collision",
+    "COLLIDE-003": "tool-collision",
     "TRUST-001": "untrusted-config-origin",
     "TRUST-002": "untrusted-config-origin",
     "TRUST-006": "hook-execution",  # git config runs a command (STORY-0089)
@@ -228,7 +248,7 @@ _FALLBACK_CLASS: Final[str] = "unclassified"
 
 
 def finding_class_for(finding_id: str) -> str:
-    """Return the advisory ``finding_class`` for an mcp-audit finding ID.
+    """Return the advisory ``finding_class`` for a Credenzo finding ID.
 
     Unknown IDs fall back to ``"unclassified"`` rather than raising: a new detection
     rule must never be able to crash advisory generation.
@@ -275,7 +295,7 @@ def owasp_codes_for(codes: list[str]) -> list[str]:
     The advisory feed publishes the same bare ``MCP01``..``MCP10`` codes that
     :mod:`mcp_audit.owasp_mcp` defines and that SARIF output and
     ``docs/owasp-mapping.json`` already use, so a consumer can join a record to the rest
-    of mcp-audit's output without translating between spellings.
+    of Credenzo's output without translating between spellings.
 
     A year-suffixed form (``"MCP01:2025"``) is accepted on input and normalised, because
     OWASP publishes the categories that way and a caller may pass one through.
@@ -299,7 +319,7 @@ def owasp_codes_for(codes: list[str]) -> list[str]:
 #                             every finding in it, so one vector describes them all
 #   "severity-band"           no class template applies, or the template would have
 #                             over-claimed (see `cvss_for`); the vector encodes
-#                             mcp-audit's own severity rubric — see
+#                             Credenzo's own severity rubric — see
 #                             docs/severity-framework.md
 #
 # Consumers that need a rigorous per-instance score should treat these as a starting
@@ -334,7 +354,7 @@ CVSS_BY_SEVERITY: Final[dict[Severity, str]] = {
 CVSS_BASIS_CLASS: Final[str] = "finding-class-template"
 CVSS_BASIS_SEVERITY: Final[str] = "severity-band"
 
-# Highest CVSS 3.1 base score each mcp-audit severity is allowed to publish, using the
+# Highest CVSS 3.1 base score each Credenzo severity is allowed to publish, using the
 # standard qualitative bands (Low 0.1–3.9, Medium 4.0–6.9, High 7.0–8.9, Critical 9.0+).
 _SEVERITY_CEILING: Final[dict[Severity, float]] = {
     Severity.CRITICAL: 10.0,

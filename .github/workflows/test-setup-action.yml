@@ -7,10 +7,29 @@ name: Test setup-mcp-audit action
 #   test-latest  — installs the latest release; validates `mcp-audit version`
 #   test-pinned  — installs a specific tag; validates `mcp-audit version`
 
+# It runs when the setup action or this file changes, once a day (a release
+# can break the download without a change here), and by hand. Not on every
+# push: each run takes two macOS runners, and on 2026-12-07 and 2026-12-08
+# macOS jobs of CI waited for a runner until their time limit and were
+# cancelled, which made `main` red. None of these jobs is a required check.
 on:
   push:
     branches: [main]
+    paths:
+      - 'setup-action/**'
+      - '.github/workflows/test-setup-action.yml'
   pull_request:
+    paths:
+      - 'setup-action/**'
+      - '.github/workflows/test-setup-action.yml'
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+
+# Least privilege by default (2026-11 hardening): jobs that need more
+# declare it themselves.
+permissions:
+  contents: read
 
 jobs:
   # ── Latest version ────────────────────────────────────────────────────────
@@ -25,6 +44,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup mcp-audit (latest)
         id: setup
@@ -32,13 +53,15 @@ jobs:
         with:
           version: 'latest'
 
-      - name: Verify binary is on PATH
+      - name: Verify both command names are on PATH
         shell: bash
-        run: mcp-audit version
+        run: |
+          credenzo version
+          mcp-audit version
 
       - name: Print resolved version output
         shell: bash
-        run: echo "Resolved version = ${{ steps.setup.outputs.mcp-audit-version }}"
+        run: echo "Resolved version = ${{ steps.setup.outputs.credenzo-version }}; old output name = ${{ steps.setup.outputs.mcp-audit-version }}"
 
   # ── Pinned version ────────────────────────────────────────────────────────
   test-pinned:
@@ -46,12 +69,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # No macOS here: this job's macOS leg got no runner and GitHub
+        # cancelled it 15 minutes after queueing on 2026-12-16 and 2026-12-17
+        # (on 2026-12-17 the `latest` macOS leg too). The `latest` job above
+        # still tests the setup action on macOS.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup mcp-audit (pinned)
         id: setup
@@ -59,9 +88,11 @@ jobs:
         with:
           version: 'v0.9.0'
 
-      - name: Verify binary is on PATH
+      - name: Verify both command names are on PATH
         shell: bash
-        run: mcp-audit version
+        run: |
+          credenzo version
+          mcp-audit version
 
       - name: Confirm pinned version is installed
         shell: bash
@@ -82,6 +113,8 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run scanner action (uses setup-action internally)
         uses: ./

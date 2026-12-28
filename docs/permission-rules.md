@@ -4,12 +4,12 @@ Claude Code's permission rules (`permissions.allow`, `permissions.ask`,
 `permissions.deny` in `settings.json`) have a grammar with sharp edges. Anthropic
 documents a set of rule forms that Claude Code ignores at load time, anchors
 somewhere other than where they appear to point, or that are "not a security
-boundary". mcp-audit reads every Claude Code settings file the scan already reads
+boundary". Credenzo reads every Claude Code settings file the scan already reads
 for HARNESS-001..006 and reports each such rule, with the documented reason, the
 form that gets past it, and what to write instead.
 
-No new flags: these checks run in `mcp-audit check`, `mcp-audit scan`,
-`mcp-audit scan --project <dir>` and the GitHub Action's default run. Nothing is
+No new flags: these checks run in `credenzo check`, `credenzo scan`,
+`credenzo scan --project <dir>` and the GitHub Action's default run. Nothing is
 executed; the settings files are read as JSON.
 
 Every rule below comes from Anthropic's documentation, quoted in the finding:
@@ -158,7 +158,7 @@ string as code, start any program, or reach the network (`Invoke-Expression`/
 Claude Code's Bash sandbox is configured by the `sandbox` block of any settings
 file, and Claude Code merges that block across user, project and local settings.
 Anthropic's sandboxing doc says a repository's settings can turn on keys that
-weaken it, and that some keys a repository can't set at all. mcp-audit reads the
+weaken it, and that some keys a repository can't set at all. Credenzo reads the
 same settings files as PERM-* and reports both, plus a local settings file that
 is headed for git. Read on 2026-10-26:
 [sandboxing](https://code.claude.com/docs/en/sandboxing),
@@ -299,7 +299,7 @@ file ... `core.excludesFile` when your global git config sets it to an absolute
 or `~`-prefixed path; otherwise it's `$XDG_CONFIG_HOME/git/ignore`, or
 `~/.config/git/ignore`". The permissions doc: "When the file is tracked in git, or
 `.claude` is a symlink, Claude Code treats it as repository-supplied instead and
-holds its rules until you trust the folder." mcp-audit never runs `git` (a
+holds its rules until you trust the folder." Credenzo never runs `git` (a
 checkout can carry `core.fsmonitor`, STORY-0089). It finds the nearest `.git`
 entry at or above the project, then reads, in git's order of precedence, the
 global excludes file (following a plain `[include] path = …` in the global git
@@ -343,6 +343,112 @@ escalation" warning), `ignoreViolations`, `allowMachLookup`, a repository's
 overrode a user's `false` before 2.1.285), content hosts added through
 `WebFetch(domain:…)` allow rules, and managed-only keys outside the `sandbox`
 block.
+
+## Secrets saved in permission rules (CRED-004)
+
+The permissions doc: "When you choose "Yes, and don't ask again" and the
+approval saves permanently, such as for a Bash command or a WebFetch domain,
+Claude Code saves the rule to `.claude/settings.local.json` at the root of the
+git repository". The rule is the approved command word for word, so a command
+run with a token or password in it leaves that secret in the file. GitGuardian
+(Guillaume Valadon, 2026-11-09) found 31,088 distinct secrets in public
+`settings.local.json` files, 5,343 still valid, and 8,271 in `settings.json`;
+Apiiro (Shmulik Cohen and Matan Giladi, via The Hacker News, 2026-11-07) found a secret in 1,122 of 104,185
+public `settings.local.json` copies, and neither gitleaks nor TruffleHog
+flagged 215 of them.
+
+| ID | Severity | Fires when | Write instead |
+|---|---|---|---|
+| CRED-004 | HIGH | A `permissions.allow`, `ask` or `deny` string holds a credential in a settings file that is committed or headed for git: a project `.claude/settings.json` in a work tree, or a `.claude/settings.local.json` that no ignore file covers or whose `.claude` is a symlink | Rotate the secret, delete the rule, and re-approve the command with the secret in an environment variable (`Bash(psql "$DATABASE_URL" *)`) |
+| CRED-004 | MEDIUM | The same in your own settings (`~/.claude/settings.json`), a local file git ignores or that sits outside a work tree, or a file whose git state can't be read | Same; the file is still a plaintext copy of the secret |
+
+A credential is what Credenzo's command redactor removes (URL userinfo, every
+`SECRET_PATTERNS` match, `Bearer`/`Basic`/`Token` values, credential headers,
+`curl -u user:pass`, `password=`-style pairs, `--api-key`-style flags and secret
+query parameters), plus upper-case `*PASSWORD*`/`*PASSWD*` assignments
+(`PGPASSWORD=…`), npm `_authToken=`/`_auth=` and npm access tokens. A value that
+is only an environment reference (`$VAR`, `${VAR}`, `%VAR%`), a `${{ … }}`
+template, a `*` wildcard or empty is not one. One finding per file lists each
+rule by location (`permissions.allow[3]`) with the secret replaced by
+`[REDACTED]`; the value is never printed. PERM-001..007, SANDBOX-002 and
+GUARD-001 quote rules through the same redactor. It runs in step 0b with SANDBOX-001..005, in
+every scan that reads a Claude Code settings file.
+
+## Secrets that git history still holds (CRED-005)
+
+Deleting a rule, or the whole file, does not take it out of the repository:
+every clone carries the commit that added it. CRED-005 reads the history.
+
+| ID | Severity | Fires when | Write instead |
+|---|---|---|---|
+| CRED-005 | HIGH | A version of the repository's root `.claude/settings.json` or `.claude/settings.local.json`, in any commit reachable from a branch, tag or `HEAD`, has a `permissions.allow`, `ask` or `deny` string holding a credential that today's file no longer has | Rotate the secret first: a pushed commit has been copied by every clone and fork. Then, only if every copy is under your control, remove the file from history (`git filter-repo --invert-paths --path .claude/settings.local.json`) and force-push |
+
+The secret test is CRED-004's, run on every distinct version of the two files.
+A rule still in today's file is CRED-004's to report, so the two never report
+the same rule. One finding per file names one commit that holds a version
+(and how many others do) and lists each rule with the secret replaced by
+`[REDACTED]`.
+
+Credenzo reads git's own files (loose objects, pack files and refs) and never
+runs git: the repository may be someone else's, and running git in it is the
+attack TRUST-006/007 describe. It runs in a default `scan`/`check` with no
+`--path` (the repository the working directory is in) and in `scan --project`
+(the project's repository, read once even when it is also the working
+directory's). Rules are compared as written, so a rule you re-approved with a
+new token still reports the old token's version.
+Apiiro found that gitleaks and TruffleHog missed 215 of the 1,122 secrets it
+found in public `settings.local.json` copies, which is why these two files are
+read with CRED-004's own rules rather than left to a general history scanner.
+For every other file in history, use a scanner built for it (gitleaks,
+TruffleHog, GitGuardian's ggshield). A shallow clone (a CI checkout with
+`fetch-depth: 1`, the `actions/checkout` default) reads only the history it
+has and says so in the scan's errors; set `fetch-depth: 0` to check it all.
+
+## Settings files a container image or npm package ships (CRED-006)
+
+`.gitignore` keeps a settings file out of git. It does not keep the file out
+of a container image or an npm package. Docker does not read `.gitignore`:
+`COPY . .` copies the working tree, so a git-ignored
+`.claude/settings.local.json` goes into the image unless `.dockerignore`
+excludes it. npm does not read git's global excludes file or
+`.git/info/exclude`, where Claude Code records `settings.local.json`, and it
+does not read `.gitignore` at all when a folder has a `.npmignore`.
+
+| ID | Severity | Fires when | Write instead |
+|---|---|---|---|
+| CRED-006 | HIGH / LOW | A Dockerfile's final image, or a non-private npm package, will include a `.claude/settings.json` or `.claude/settings.local.json`. HIGH when the file holds a credential in a permission rule (CRED-004's detector); LOW for a `settings.local.json` with no recognised secret. A shared `settings.json` with no secret is not reported: it is committed anyway | Add `**/.claude/` to `.dockerignore` (a pattern `.claude` matches only the folder at the context root), or `.claude/` to `.npmignore`, or list only your build output in `"files"`. Rotate any secret the file held, then rebuild and push every tag, or publish a new version and deprecate the old ones |
+
+What is read, all as files (Credenzo never runs `docker`, `npm` or `git`):
+
+- **Dockerfiles**: `Dockerfile`, `Containerfile`, `*.Dockerfile`,
+  `*.Containerfile`, `Dockerfile.*` and `Containerfile.*`, with the
+  Dockerfile's own folder as the build context, unless a `compose.yaml`,
+  `compose.yml`, `docker-compose.yaml` or `docker-compose.yml` `build` entry
+  names the Dockerfile, in which case its `context` and `target` are used.
+- **Ignore file**: `<Dockerfile name>.dockerignore` next to the Dockerfile when
+  it exists, else `.dockerignore` at the context root. Patterns follow
+  BuildKit's rules: anchored at the context root, a pattern that matches a
+  parent folder matches the file, `!` re-includes, the last match wins. The
+  matcher is tested for parity with `moby/patternmatcher`. `COPY --exclude`
+  patterns are applied too.
+- **Stages**: only what ends up in the image counts: the final stage (or the
+  Compose `target`), the stages it is built `FROM`, and files a
+  `COPY --from=<stage>` takes from a stage that copied the context, traced by
+  image path through `WORKDIR`. A builder stage whose output is copied by path
+  (`COPY --from=build /app/dist ...`) does not report.
+- **npm packages**: every `package.json` with a `name` that is not
+  `"private": true`. With a `"files"` list, the file ships when an entry
+  includes it (`"*"` includes dot folders) and no `.npmignore` or `.gitignore`
+  in a subfolder excludes it. Without one, npm reads `.npmignore` in each
+  folder, or `.gitignore` where a folder has no `.npmignore`.
+
+CRED-006 runs in a default `scan`/`check` with no `--path` (the work tree the
+working directory is in, unless that work tree is your home folder or contains
+it) and in `scan --project` (the project folder). The walk follows the
+`scan --project` rules: depth 8, no symlinked folders, and `node_modules`,
+`.git`, `dist`, `build` and the other cache folders skipped. A settings file
+in the working copy is checked even when git ignores it, because that is the
+copy `docker build` and `npm publish` read.
 
 ## Limits
 

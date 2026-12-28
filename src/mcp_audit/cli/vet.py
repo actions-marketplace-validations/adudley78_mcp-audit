@@ -1,4 +1,4 @@
-"""``mcp-audit vet <package>`` — pre-install verdict on a public MCP server package.
+"""``credenzo vet <package>`` — pre-install verdict on a public MCP server package.
 
 Offline by default (zero network calls for a plain ``vet``).  Reports facts
 from the bundled known-server registry: verification status, known CVEs,
@@ -28,7 +28,6 @@ which used a different URL shape and included letter grades.  See
 from __future__ import annotations
 
 import json
-import os
 import sys
 import urllib.error
 import urllib.request
@@ -41,6 +40,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
+from mcp_audit._fs import atomic_write
 from mcp_audit.analyzers.supply_chain import split_credit
 from mcp_audit.cli import app
 from mcp_audit.registry.loader import (
@@ -411,21 +411,13 @@ def _write_verdict_cache(
     cache[cache_key] = verdict
 
     try:
-        fd = os.open(
-            str(_VERDICT_CACHE_PATH),
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-            0o600,
-        )
-        try:
-            os.write(fd, json.dumps(cache, indent=2).encode("utf-8"))
-        finally:
-            os.close(fd)
+        atomic_write(_VERDICT_CACHE_PATH, json.dumps(cache, indent=2))
     except OSError as exc:
         console.print(f"[dim]Could not write verdict cache: {exc}[/dim]")
 
 
 def _ua_version() -> str:
-    """Return the mcp-audit version string for the User-Agent header."""
+    """Return the Credenzo version string for the User-Agent header."""
     try:
         from mcp_audit import __version__  # noqa: PLC0415
 
@@ -456,11 +448,14 @@ def _print_known_verdict(
 
     t = Text()
 
-    verified_str = (
-        "[green]Verified[/green]"
-        if reg.get("verified")
-        else "[yellow]Unverified[/yellow]"
-    )
+    # STORY-0140: an archived entry keeps ``verified`` in the data (it is the
+    # real package), but the panel must not vouch for it in green.
+    if reg.get("archived"):
+        verified_str = "[yellow]Archived, not maintained[/yellow]"
+    elif reg.get("verified"):
+        verified_str = "[green]Verified[/green]"
+    else:
+        verified_str = "[yellow]Unverified[/yellow]"
     listed_str = (
         "[green]Listed[/green]" if reg.get("listed") else "[red]Not listed[/red]"
     )
@@ -474,6 +469,19 @@ def _print_known_verdict(
     )
     entry_updated = reg.get("entry_updated") or "n/a"
     t.append(f"  Entry updated: {entry_updated}\n\n", style="dim")
+    if reg.get("archived"):
+        # STORY-0140: listed and verified as the real package, but archived.
+        successor = reg.get("successor")
+        t.append_text(
+            Text.from_markup(
+                "  [yellow]Archived upstream: no security fixes are coming[/yellow]\n"
+            )
+        )
+        if reg.get("archive_notice"):
+            t.append(f"  Notice:        {reg['archive_notice']}\n", style="dim")
+        if successor:
+            t.append(f"  Successor:     {successor}\n", style="dim")
+        t.append("\n")
 
     # Capabilities.
     if caps:
@@ -569,9 +577,13 @@ def _print_known_verdict(
     border = (
         "red"
         if unfixed
-        else ("green" if reg.get("verified") and not vulns else "yellow")
+        else (
+            "green"
+            if reg.get("verified") and not vulns and not reg.get("archived")
+            else "yellow"
+        )
     )
-    console.print(Panel(t, title="[bold]mcp-audit verdict[/bold]", border_style=border))
+    console.print(Panel(t, title="[bold]Credenzo verdict[/bold]", border_style=border))
 
 
 def _print_typosquat_warning(
@@ -746,7 +758,7 @@ def _print_unknown_verdict(
         style="dim",
     )
     t.append("  After installing and configuring, run:\n")
-    t.append("    mcp-audit scan\n\n", style="bold")
+    t.append("    credenzo scan\n\n", style="bold")
     t.append(
         f"  Help grow the registry: {_REGISTRY_CONTRIBUTION_URL}\n",
         style="dim",
@@ -754,7 +766,7 @@ def _print_unknown_verdict(
     console.print(
         Panel(
             t,
-            title="[bold]mcp-audit verdict — unknown package[/bold]",
+            title="[bold]Credenzo verdict — unknown package[/bold]",
             border_style="dim",
         )
     )
@@ -934,12 +946,12 @@ def vet(
 
     Examples::
 
-        mcp-audit vet @modelcontextprotocol/server-filesystem
-        mcp-audit vet mcp-atlassian --ecosystem pypi
-        mcp-audit vet @azure/mcp --format json
-        mcp-audit vet mcp-remote@0.1.30
-        mcp-audit vet @scope/name --badge
-        mcp-audit vet @scope/name --online
+        credenzo vet @modelcontextprotocol/server-filesystem
+        credenzo vet mcp-atlassian --ecosystem pypi
+        credenzo vet @azure/mcp --format json
+        credenzo vet mcp-remote@0.1.30
+        credenzo vet @scope/name --badge
+        credenzo vet @scope/name --online
     """
     console = Console()
 
@@ -974,7 +986,7 @@ def vet(
             eco, badge_name = _badge_target(pkg_name, offline_registry)
         url = badge_url(eco, badge_name)
         vpage = verdict_page_url(eco, badge_name)
-        sys.stdout.write(f"[![mcp-audit verdict]({url})]({vpage})\n")
+        sys.stdout.write(f"[![Credenzo verdict]({url})]({vpage})\n")
         raise typer.Exit(0)
 
     # ── Load registry ─────────────────────────────────────────────────────────
@@ -989,9 +1001,12 @@ def vet(
 
     # ── Online mode: attempt live fetch, fall back to registry ────────────────
     if online:
-        online_verdict = _fetch_online_verdict(eco, pkg_name, console)
+        # With --format json, stdout holds the JSON document and nothing else:
+        # a program reads it.  The status lines go to stderr.
+        status_console = Console(stderr=True) if format_flag == "json" else console
+        online_verdict = _fetch_online_verdict(eco, pkg_name, status_console)
         if online_verdict is None:
-            console.print(
+            status_console.print(
                 "[dim]Online fetch failed or package not found on mcp-audit.dev — "
                 "using bundled registry.[/dim]"
             )

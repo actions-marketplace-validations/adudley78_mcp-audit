@@ -1,4 +1,4 @@
-"""``mcp-audit lock`` — write and verify the committable MCP server lock.
+"""``credenzo lock`` — write and verify the committable MCP server lock.
 
 See ``docs/decisions/ADR-0005-mcp-audit-lock.md`` for the design.  This
 command is intentionally a single Typer command with flags
@@ -29,7 +29,8 @@ from mcp_audit.analyzers.rug_pull import server_key
 from mcp_audit.analyzers.supply_chain import build_deprecated_package_finding
 from mcp_audit.cli import app, console
 from mcp_audit.discovery import discover_project_configs
-from mcp_audit.lock import tool_digests, tool_text
+from mcp_audit.lock import calendar_text, guardrail_section, tool_digests, tool_text
+from mcp_audit.lock.core import index_locked_entries, match_key
 from mcp_audit.lock.identity import launch_carries_secret
 from mcp_audit.lock.model import LOCK_FILENAME
 from mcp_audit.lock.verifier import render_pr_comment, servers_to_connect
@@ -82,7 +83,10 @@ def _discover_lock_servers(
         # discovered keep verifying (scan's auto-verify skips them as well).
         # MCP gateway upstreams (STORY-0111) stay out for the same reason.
         for config in _cli.discover_configs(
-            include_plugins=False, include_agents=False, include_gateways=False
+            include_plugins=False,
+            include_agents=False,
+            include_gateways=False,
+            include_local_scope=False,
         ):
             try:
                 servers.extend(_cli.parse_config(config))
@@ -141,6 +145,77 @@ def _sdk_problem() -> str | None:
     if importlib.util.find_spec("mcp") is None:
         return _mcp_client._mcp_missing_message()
     return None
+
+
+def _withhold_copies(
+    servers: list[ServerConfig],
+    enumerations: dict[tuple[str, str], ServerEnumeration],
+    existing_doc: dict | None,
+    root: Path,
+    *,
+    withhold: bool = True,
+) -> tuple[list[tuple[str, str, str, str]], list[str]]:
+    """Take each new tool that copies an approved tool out of *enumerations*.
+
+    The lock that exists says which tools the user approved before.  A tool
+    that is not in it and carries the description of an approved tool of
+    another server is a copy (see ``collision.copies_of_approved_tools``).  A
+    tool that is not recorded is not approved, so ``lock --verify --connect``
+    reports it (LOCK-006) and ``run --mode enforce`` withholds it.
+
+    With no earlier tool record there is no order, so nothing is taken out.
+    With ``withhold=False`` (``--allow-copies``) the copies are returned and
+    stay in *enumerations*, so the command can list what it allowed.
+    When the work budget ran out, a new tool that was not compared is not
+    approved either (the original tool of those rows is ``""``).
+
+    Returns:
+        ``(server key, tool, original server key, original tool)`` for each
+        tool taken out, and the lines for bounds that left comparisons out.
+    """
+    from mcp_audit.analyzers.collision import (  # noqa: PLC0415
+        copies_of_approved_tools,
+    )
+
+    section = (existing_doc or {}).get(tool_digests.TOOLS_KEY)
+    if not tool_digests.is_owned(section) or not tool_digests.checksum_ok(section):
+        return [], []
+    recorded: dict = section.get("servers") or {}
+    # The lock entry of a server is found by (config file, name), as verify
+    # finds it.  The key `<client>/<name>` is not enough: a second config
+    # file can hold a server with the same client label and name, and that
+    # entry must not inherit the first one's approvals.
+    locked = index_locked_entries((existing_doc or {}).get("servers") or {})
+
+    def is_approved(server: ServerConfig, tool: str) -> bool:
+        match = match_key(server.config_path, root, server.name)
+        entry = locked.get(match) if match is not None else None
+        if entry is None:
+            return False
+        return tool in (recorded.get(entry[0]) or {}).get("tools", {})
+
+    pairs = [(s, enumerations[tool_digests.enumeration_key(s)]) for s in servers]
+    notes: list[str] = []
+    files: dict[str, set[str]] = {}
+    for server in servers:
+        files.setdefault(server_key(server), set()).add(str(server.config_path))
+    for key, paths in sorted(files.items()):
+        if len(paths) > 1:
+            notes.append(
+                f"{key} is in {len(paths)} config files; the lock holds one record"
+                " for that name, and only the entry that it held before counts"
+                " as approved"
+            )
+    copies = copies_of_approved_tools(pairs, is_approved, notes)
+    drop = {(id(server), tool) for server, tool, _, _ in copies} if withhold else set()
+    for server, enumeration in pairs:
+        kept = [t for t in enumeration.tools if (id(server), t.name) not in drop]
+        if len(kept) != len(enumeration.tools):
+            enumeration.tools = kept
+    return [
+        (server_key(server), tool, server_key(original), original_tool)
+        for server, tool, original, original_tool in copies
+    ], notes
 
 
 def _enumerate_tools(
@@ -228,12 +303,46 @@ def lock(
             "mcp extra."
         ),
     ),
+    allow_copies: bool = typer.Option(  # noqa: B008
+        False,
+        "--allow-copies",
+        help=(
+            "With --connect: also record a new tool that carries the "
+            "description of a tool of another server that the lock held "
+            "before. By default such a tool is left out of the lock, so `run "
+            "--mode enforce` withholds it."
+        ),
+    ),
     connect_token: str | None = typer.Option(  # noqa: B008
         None,
         "--connect-token",
         help=(
             "Bearer token sent to remote (SSE/HTTP) servers during --connect. "
             "Never stored or logged."
+        ),
+    ),
+    expand_env: bool = typer.Option(  # noqa: B008
+        False,
+        "--expand-env",
+        help=(
+            "With --connect: fill ${VAR} and ${VAR:-default} in each stdio "
+            "server's command, args and env from this environment before it "
+            "starts, as Claude Code does. Use it where you chose the "
+            "environment, for example in CI with the server's key in a "
+            "secret. Off by default: without it a server gets no host "
+            "variable that the config names."
+        ),
+    ),
+    identify_as: str | None = typer.Option(  # noqa: B008
+        None,
+        "--identify-as",
+        metavar="NAME[@VERSION]",
+        help=(
+            "With --connect: the client name (and version) to give each "
+            "server in the MCP handshake. By default a server from a Claude "
+            "Code config is asked as Claude Code, and any other server with "
+            "the MCP SDK's default name. A server can list other tools for "
+            "another client."
         ),
     ),
     save_tool_text: bool = typer.Option(  # noqa: B008
@@ -270,13 +379,13 @@ def lock(
 ) -> None:
     """Write, verify, or re-accept a committable MCP server lock.
 
-    ``mcp-audit lock`` writes ``mcp-lock.json`` at the project root from the
+    ``credenzo lock`` writes ``mcp-lock.json`` at the project root from the
     configs the scanner sees.  ``--verify`` checks it against the current
     state instead (offline by default; ``--resolve`` also asks the registry).
     ``--accept`` re-writes the lock, preserving each surviving entry's
     ``first_locked`` — the explicit "I reviewed the drift" step after a
-    failed ``--verify``.  EXPERIMENTAL for one release: ``lock_version`` may
-    change before it is frozen. See docs/lock.md.
+    failed ``--verify``.  The file format is stable: a lock that verifies
+    today verifies with every later release. See docs/lock-format.md.
     """
     if verify and accept:
         console.print("[red]Error:[/red] --verify and --accept are mutually exclusive.")
@@ -294,6 +403,23 @@ def lock(
             "[red]Error:[/red] --save-tool-text and --tool-text-path need --connect."
         )
         raise typer.Exit(2)
+    if identify_as is not None:
+        if not connect:
+            console.print("[red]Error:[/red] --identify-as needs --connect.")
+            raise typer.Exit(2)
+        try:
+            _mcp_client.set_connect_identity(identify_as)
+        except ValueError as exc:
+            console.print(f"[red]Error:[/red] {exc}")
+            raise typer.Exit(2) from exc
+    if allow_copies and not connect:
+        console.print("[red]Error:[/red] --allow-copies needs --connect.")
+        raise typer.Exit(2)
+    if expand_env and not connect:
+        console.print("[red]Error:[/red] --expand-env needs --connect.")
+        raise typer.Exit(2)
+    # Set on each run, so one CLI call never inherits another's setting.
+    _mcp_client.set_expand_env(expand_env)
     if save_tool_text and verify:
         console.print(
             "[red]Error:[/red] --save-tool-text writes; it cannot be used "
@@ -334,6 +460,7 @@ def lock(
         accept=accept,
         connect=connect,
         connect_token=connect_token,
+        allow_copies=allow_copies,
         tool_text_file=text_path if save_tool_text else None,
     )
 
@@ -348,11 +475,33 @@ def _run_write(
     accept: bool,
     connect: bool = False,
     connect_token: str | None = None,
+    allow_copies: bool = False,
     tool_text_file: Path | None = None,
 ) -> None:
     """Handle plain ``lock`` and ``lock --accept`` (same regeneration)."""
     servers = _discover_lock_servers(root, include_user, console)
-    if not servers:
+    for server in servers:
+        if server.url and server.command:
+            # The lock records the URL of such an entry; a client that reads
+            # it as a local server runs the command.  `lock --verify`
+            # reports it (LOCK-001) for as long as it holds both.
+            console.print(
+                f"[yellow]WARN[/yellow] {escape(server.name)}: the entry has "
+                "both a url and a command. `lock --verify` reports it "
+                "(LOCK-001) until one of them is removed."
+            )
+    existing_doc = load_existing(lock_path)
+    # STORY-0143: the repository's own guardrail files (never home files,
+    # never settings.local.json), recorded beside the servers.
+    guard_errors: list[str] = []
+    guardrail_entries = guardrail_section.current_entries(
+        root,
+        (existing_doc or {}).get(guardrail_section.GUARDRAILS_KEY),
+        guard_errors,
+    )
+    for note in dict.fromkeys(guard_errors):
+        console.print(f"[yellow]WARN[/yellow] {escape(note)}")
+    if not servers and not guardrail_entries:
         configs = discover_project_configs(root)
         if not configs:
             console.print(
@@ -365,9 +514,10 @@ def _run_write(
             )
         return
 
-    existing_doc = load_existing(lock_path)
     tool_records: dict[str, dict] | None = None
     tool_failures: list[tuple[str, str]] = []
+    withheld_copies: list[tuple[str, str, str, str]] = []
+    copy_notes: list[str] = []
     text_records: dict[str, dict] = {}
     discarded = False
     if connect:
@@ -378,17 +528,42 @@ def _run_write(
             raise typer.Exit(2) from None
         discarded = tools_tampered(existing_doc)
         enumerations = _enumerate_tools(servers, connect_token)
+        withheld_copies, copy_notes = _withhold_copies(
+            servers, enumerations, existing_doc, root, withhold=not allow_copies
+        )
         tool_records = {}
+        day = calendar_text.today()
         for server in servers:
             enumeration = enumerations[tool_digests.enumeration_key(server)]
             problem = enumeration.error or enumeration.tools_error
             if problem:
                 tool_failures.append((server_key(server), problem))
                 continue
-            tool_records[server_key(server)] = tool_digests.server_record(
-                enumeration.tools
-            )
-            text_records[server_key(server)] = tool_text.server_text(enumeration.tools)
+            try:
+                record = tool_digests.server_record(enumeration.tools, day=day)
+            except ValueError as exc:  # a definition past the canonical limits
+                tool_failures.append(
+                    (server_key(server), f"a tool definition cannot be digested: {exc}")
+                )
+                continue
+            earlier = tool_records.get(server_key(server))
+            if earlier is not None:
+                # Two config files give one key.  Keep the tools of both
+                # entries; an entry with no tool left must not wipe the other.
+                record = {"tools": {**record["tools"], **earlier["tools"]}}
+            tool_records[server_key(server)] = record
+            text = tool_text.server_text(enumeration.tools)
+            if _holds_filled_value(text, _mcp_client.filled_values(server)):
+                # The text must match the digest, so it cannot be redacted:
+                # it is not saved.  The digests hold no text.
+                console.print(
+                    f"[yellow]WARN[/yellow] tool text of "
+                    f"{escape(server_key(server))} not saved: it holds a value "
+                    "that --expand-env put in from the environment. An older "
+                    "text of this server, if any, stays in the file."
+                )
+                continue
+            text_records[server_key(server)] = text
 
     registry = None if offline else _load_registry(registry_path, console)
     try:
@@ -399,6 +574,7 @@ def _run_write(
             offline=offline,
             registry=registry,
             tool_records=tool_records,
+            guardrail_entries=guardrail_entries,
         )
         write_lock(lock_path, doc)
     except LockWriteError as exc:
@@ -414,6 +590,11 @@ def _run_write(
     console.print(
         f"\n[bold green]{verb} {len(servers)} server(s).[/bold green]  → {lock_path}\n"
     )
+    if guardrail_entries:
+        console.print(
+            f"[dim]Guardrail files recorded: {', '.join(sorted(guardrail_entries))}"
+            "[/dim]\n"
+        )
     for key in sorted(doc["servers"]):
         entry = doc["servers"][key]
         pkg = entry.get("package")
@@ -450,6 +631,52 @@ def _run_write(
             f"Tool definitions recorded for {len(tool_records or {})} of "
             f"{len(servers)} server(s)."
         )
+        dated = sorted(
+            f"{key}: {name}"
+            for key, record in (tool_records or {}).items()
+            for name, tool in record["tools"].items()
+            if tool_digests.CALENDAR_KEY in tool
+        )
+        if dated:
+            console.print(
+                f"[dim]{len(dated)} tool(s) hold a date in their text "
+                f"({escape(', '.join(dated[:5]))}"
+                f"{' and more' if len(dated) > 5 else ''}). A date that moves "
+                "with the calendar is not a change (docs/lock.md).[/dim]",
+                highlight=False,
+            )
+        for key, tool, original_key, original_tool in withheld_copies:
+            if allow_copies:
+                console.print(
+                    f"[yellow]COPY ALLOWED[/yellow] {key}: new tool "
+                    f"'{escape(tool)}'"
+                    + (
+                        f" carries the description of '{escape(original_tool)}' "
+                        f"({original_key}). "
+                        if original_tool
+                        else " was not compared with the approved tools. "
+                    )
+                    + "It is recorded because of --allow-copies."
+                )
+                continue
+            if not original_tool:
+                console.print(
+                    f"[red]NOT APPROVED[/red] {key}: new tool '{escape(tool)}' "
+                    "was not compared with the tools that the lock holds (the "
+                    "servers list too much tool text). It is not in the lock. "
+                    "Lock again with --allow-copies if you expect it."
+                )
+                continue
+            console.print(
+                f"[red]NOT APPROVED[/red] {key}: tool '{escape(tool)}' is new and "
+                f"carries the description of '{escape(original_tool)}' "
+                f"({original_key}), a tool that the lock held before. It is not "
+                "in the lock, so `credenzo run --mode enforce` withholds it. "
+                "Remove the server, or lock again with --allow-copies if you "
+                "expect this tool."
+            )
+        for note in copy_notes:
+            console.print(f"[yellow]WARN[/yellow] {escape(note)}")
         for key, problem in tool_failures:
             kept = " (kept the previous record)" if key in recorded else ""
             console.print(
@@ -465,6 +692,37 @@ def _run_write(
         color = _SEVERITY_COLOR.get(finding.severity, "white")
         console.print(f"[{color}]{finding.id}[/{color}]  {finding.title}")
         console.print(f"  {finding.evidence}")
+
+
+def _holds_filled_value(obj: object, values: list[str]) -> bool:
+    """Return whether any string in *obj* (nested) holds one of *values*."""
+    if not values:
+        return False
+    if isinstance(obj, str):
+        return any(v in obj for v in values)
+    if isinstance(obj, dict):
+        return any(_holds_filled_value(v, values) for v in obj.values())
+    if isinstance(obj, list | tuple):
+        return any(_holds_filled_value(v, values) for v in obj)
+    return False
+
+
+def _redact_filled(result, values: list[str]) -> None:  # noqa: ANN001
+    """Redact the values ``--expand-env`` put in from everything verify shows.
+
+    A server can put its key into its tool text; the diffs and findings show
+    that text. ``Finding`` is rebuilt from its redacted dump.
+    """
+    if not values:
+        return
+    red = _mcp_client.redact_values
+    result.findings = [
+        type(f).model_validate(red(f.model_dump(), values)) for f in result.findings
+    ]
+    result.tool_diffs = red(result.tool_diffs, values)
+    result.tool_text_notes = red(result.tool_text_notes, values)
+    for item in result.unverified:
+        item.reason = red(item.reason, values)
 
 
 def _write_tool_text(path: Path, records: dict[str, dict], keep: set[str]) -> None:
@@ -522,7 +780,7 @@ def _run_verify(
     With ``if_present=True``, a missing lock file is a soft, non-failing
     skip rather than an error — see the ``--if-present`` flag's help text.
     This lets an Action step or pre-commit hook adopt lock verification
-    unconditionally without breaking a repo that has not run `mcp-audit
+    unconditionally without breaking a repo that has not run `Credenzo
     lock` yet.
 
     With ``allow_unverified=True`` (``--allow-unverified``, R56), unresolved
@@ -540,7 +798,7 @@ def _run_verify(
             raise typer.Exit(0)
         con.print(
             f"[red]Error:[/red] No lock file found at {lock_path}. "
-            "Run `mcp-audit lock` first."
+            "Run `credenzo lock` first."
         )
         raise typer.Exit(2)
 
@@ -570,6 +828,15 @@ def _run_verify(
         tool_text=saved_text,
         tool_text_problem=text_problem,
     )
+    if connect:
+        _redact_filled(
+            result,
+            [
+                v
+                for server in servers_to_connect(lock_path, servers)
+                for v in _mcp_client.filled_values(server)
+            ],
+        )
 
     if output_format == "json":
         payload = {
@@ -586,6 +853,9 @@ def _run_verify(
             "tools_compared": result.tools_compared,
             "tool_diffs": result.tool_diffs,
             "tool_text_notes": result.tool_text_notes,
+            "calendar_only": result.calendar_only,
+            "guardrails_recorded": result.guardrails_recorded,
+            "guardrail_notes": result.guardrail_notes,
             "findings": [f.model_dump(mode="json") for f in result.findings],
             "exit_code": result.exit_code,
         }
@@ -618,8 +888,8 @@ def _print_verify_terminal(result, lock_path: Path) -> None:  # noqa: ANN001
     if result.unsupported_version is not None:
         console.print(
             f"[red]Error:[/red] {lock_path} declares lock_version "
-            f"{result.unsupported_version}, newer than this mcp-audit can "
-            "verify. Upgrade mcp-audit; nothing was checked."
+            f"{result.unsupported_version}, newer than this Credenzo can "
+            "verify. Upgrade Credenzo; nothing was checked."
         )
         return
 
@@ -665,6 +935,26 @@ def _print_verify_terminal(result, lock_path: Path) -> None:  # noqa: ANN001
         )
 
     for note in result.tool_text_notes:
+        console.print(f"[yellow]WARN[/yellow] {escape(note)}")
+
+    calendar_tools = sorted(
+        f"{key}: {name}"
+        for key, names in result.calendar_only.items()
+        for name in names
+    )
+    if calendar_tools:
+        console.print(
+            f"[dim]{len(calendar_tools)} tool(s) differ from the lock only by a "
+            f"date that moved with the calendar "
+            f"({escape(', '.join(calendar_tools[:5]))}"
+            f"{' and more' if len(calendar_tools) > 5 else ''}). Not a change "
+            "(docs/lock.md).[/dim]",
+            highlight=False,
+        )
+
+    if result.guardrails_recorded:
+        console.print(f"Guardrail files compared: {result.guardrails_recorded}.")
+    for note in result.guardrail_notes:
         console.print(f"[yellow]WARN[/yellow] {escape(note)}")
 
     if result.outside_root:

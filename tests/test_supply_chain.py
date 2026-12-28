@@ -149,8 +149,10 @@ class TestSupplyChainAnalyzer:
         assert _non_advisory(self.analyzer.analyze(server)) == []
 
     def test_exact_match_github(self) -> None:
+        # No name finding; server-github is archived upstream, so SC-010 only
+        # (STORY-0140).
         server = _make_server(args=["-y", "@modelcontextprotocol/server-github"])
-        assert self.analyzer.analyze(server) == []
+        assert [f.id for f in self.analyzer.analyze(server)] == ["SC-010"]
 
     def test_exact_match_memory(self) -> None:
         server = _make_server(args=["-y", "@modelcontextprotocol/server-memory"])
@@ -1357,7 +1359,7 @@ class TestSc004VersionAware:
         assert "CVE-2026-00010" in out[0].description
         assert "CVE-2026-00011" not in out[0].description
         assert (
-            "and 5 more (`mcp-audit vet acme-mcp` lists them all)" in out[0].description
+            "and 5 more (`credenzo vet acme-mcp` lists them all)" in out[0].description
         )
 
     def test_ghsa_only_advisory_links_to_github(self) -> None:
@@ -1425,7 +1427,7 @@ class TestSc004VersionAware:
         an = SupplyChainAnalyzer(registry=reg)
         assert an.analyze(_srv("npx", ["-y", "@acme/server@1.5.0"])) == []
         assert len(an.analyze(_srv("npx", ["-y", "@acme/server@1.4.0"]))) == 1
-        # A range is not a pin: offline, mcp-audit can't know what it installs.
+        # A range is not a pin: offline, Credenzo can't know what it installs.
         assert len(an.analyze(_srv("npx", ["-y", "@acme/server@^1.5.0"]))) == 1
 
 
@@ -1466,7 +1468,7 @@ class TestBundledRegistryAdvisories:
         # Every advisory has a fix, and the launch is unpinned (STORY-0083).
         assert sc004[0].severity == Severity.MEDIUM
         assert "and 20 more" in sc004[0].description
-        assert "mcp-audit vet mcp-atlassian" in sc004[0].description
+        assert "credenzo vet mcp-atlassian" in sc004[0].description
 
     def test_mcp_atlassian_fixed_release_is_silent(self) -> None:
         out = SupplyChainAnalyzer().analyze(_srv("uvx", ["mcp-atlassian==0.23.1"]))
@@ -2683,3 +2685,21 @@ class TestSecretArgValues:
             "--auth-header=",
         ]
         assert secret_arg_values(args) == ["ctx7sk-abcdef123456", "tok-xyz-987654"]
+
+
+class TestSc008November2026Records:
+    """STORY-0148: a launch of a package added by the 2026-11-10 sync is SC-008."""
+
+    @pytest.mark.parametrize(
+        ("command", "args"),
+        [
+            ("npx", ["-y", "@bestcoolman/dev-mcp"]),
+            ("npx", ["-y", "@ifasn/ms-doc-mcp@2.1.1"]),
+            ("uvx", ["mcp-teamviewer==0.0.1"]),
+        ],
+    )
+    def test_launch_is_sc_008(
+        self, bundled_analyzer: SupplyChainAnalyzer, command: str, args: list[str]
+    ) -> None:
+        out = bundled_analyzer.analyze(_srv(command, args))
+        assert ("SC-008", "CRITICAL") in _ids(out)

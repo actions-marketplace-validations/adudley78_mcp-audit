@@ -1,4 +1,4 @@
-"""mcp-audit CLI — MCP Security Scanner.
+"""Credenzo CLI — MCP Security Scanner.
 
 Package root.  Defines the top-level ``app`` (plus per-feature sub-apps) and
 re-exports module-level attributes that the test suite reaches for through the
@@ -53,15 +53,19 @@ _force_utf8_std_streams()
 # If the fetched schema_version > expected, warn and skip the update to
 # avoid loading a schema with unknown fields into an older binary.
 _UPDATE_REGISTRY_URL = (
-    f"https://raw.githubusercontent.com/adudley78/mcp-audit/"
+    f"https://raw.githubusercontent.com/adudley78/credenzo/"
     f"v{__version__}/registry/known-servers.json"
 )
 _USER_CONFIG_DIR = Path(user_config_dir("mcp-audit"))
 _REGISTRY_CACHE_PATH = _USER_CONFIG_DIR / "registry" / "known-servers.json"
 
 app = typer.Typer(
-    name="mcp-audit",
+    name="credenzo",
     help="Privacy-first security scanner for MCP server configurations.",
+    epilog=(
+        "Start with `credenzo check`. Docs, issues and source:"
+        " https://github.com/adudley78/credenzo (a star helps others find it)."
+    ),
     no_args_is_help=True,
 )
 console = Console()
@@ -128,7 +132,7 @@ app.add_typer(plugins_app, name="plugins")
 feed_app = typer.Typer(
     name="feed",
     help=(
-        "Work with the signed MCP advisory feed produced by `mcp-audit advise`. "
+        "Work with the signed MCP advisory feed produced by `credenzo advise`. "
         "EXPERIMENTAL: the record format may change before signing ships."
     ),
     no_args_is_help=True,
@@ -159,14 +163,18 @@ from mcp_audit.cli import (  # noqa: E402, F401  — side-effect imports registe
     extensions,
     fix,
     fleet,
+    guard,
     killchain,
     lock,
+    mcp,
     plugins,
     policy,
     push_nucleus,
+    reach,
     register,
     registry,
     rules,
+    run,
     sast,
     sbom,
     scan,
@@ -174,6 +182,7 @@ from mcp_audit.cli import (  # noqa: E402, F401  — side-effect imports registe
     snapshot,
     version,
     vet,
+    wrap,
 )
 
 if __name__ == "__main__":
@@ -201,6 +210,7 @@ __all__ = [
     "parse_config",
     "plugins_app",
     "policy_app",
+    "reach",
     "register",
     "rule_app",
     "run_scan",

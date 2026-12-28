@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from mcp_audit._fs import atomic_write, create_exclusive
 from mcp_audit.fixer.strategies.base import BaseFixStrategy
 from mcp_audit.fixer.strategies.credentials import CredentialsFixStrategy
 from mcp_audit.fixer.strategies.pinning import PackagePinningStrategy
@@ -65,6 +66,23 @@ class FixResult:
     diff: str = ""
     backup_path: Path | None = None
     no_fixable: bool = False
+
+
+def _refuse_opencode(config_path: Path) -> None:
+    """Refuse OpenCode's ``opencode.json(c)`` before reading or writing it.
+
+    Its servers live under ``mcp`` (not ``mcpServers``), the file is JSONC, and
+    rewriting it as JSON would drop the user's comments, so no fix strategy
+    applies (STORY-0142).  Keyed on the file name, not the suffix.
+    """
+    from mcp_audit.config_parser import OPENCODE_CONFIG_NAMES  # noqa: PLC0415
+
+    if config_path.name.lower() in OPENCODE_CONFIG_NAMES:
+        raise ValueError(
+            f"{config_path} is an OpenCode config (JSONC under `mcp`). mcp-audit"
+            " fix edits JSON MCP configs with an `mcpServers` or `servers` key"
+            " only; apply the remediation in this file by hand."
+        )
 
 
 def run_fix(
@@ -112,11 +130,12 @@ def run_fix(
     """
     result = FixResult(config_path=config_path)
 
+    _refuse_opencode(config_path)
     if config_path.suffix.lower() == ".toml":
         # Codex's config.toml (STORY-0110): fix writes JSON only, and
         # rewriting TOML would drop the user's comments and layout.
         raise ValueError(
-            f"{config_path} is a TOML file (Codex). mcp-audit fix edits JSON MCP"
+            f"{config_path} is a TOML file (Codex). credenzo fix edits JSON MCP"
             " configs only; apply the remediation in this file by hand."
         )
 
@@ -150,6 +169,18 @@ def run_fix(
         id_ for ft in active_types for id_ in _FIX_TYPE_IDS[ft]
     )
     fixable = [f for f in findings if f.id in active_ids]
+    # A Claude Code local-scope server (STORY-0175) sits under
+    # ``projects.<path>.mcpServers``; the strategies edit the top-level server
+    # map only, where the same name can be another server.  Never edit by name.
+    local_scope = [f for f in fixable if f.client == "claude-code-local"]
+    if local_scope:
+        fixable = [f for f in fixable if f.client != "claude-code-local"]
+        for finding in local_scope:
+            result.skipped.append(
+                f"Skipped {finding.id} on {finding.server!r}: a Claude Code "
+                "local-scope server is not edited by fix; change it with "
+                "`claude mcp remove` and `claude mcp add`"
+            )
 
     if not fixable:
         result.no_fixable = True
@@ -174,6 +205,25 @@ def run_fix(
     result.skipped.extend(pinning_strategy.warnings)
 
     return _finish(result, config_path, original_text, current_config, apply)
+
+
+def write_config_change(
+    config_path: Path, original_text: str, new_config: dict, *, apply: bool
+) -> FixResult:
+    """Diff *new_config* against *original_text* and, with *apply*, write it.
+
+    The same backup-then-atomic-write path ``credenzo fix`` uses (a ``.bak``
+    that is never overwritten, permissions kept, symlinked configs edited
+    where they live), for other commands that rewrite a JSON MCP config
+    (``credenzo wrap``/``unwrap``).
+    """
+    return _finish(
+        FixResult(config_path=config_path),
+        config_path,
+        original_text,
+        new_config,
+        apply,
+    )
 
 
 def _finish(
@@ -222,32 +272,26 @@ def _finish(
 
     # 1. Write backup of original content first (before any modification).  An
     # earlier backup is never overwritten: the first one is the real original.
-    bak_path = target.with_suffix(target.suffix + ".bak")
+    # Created exclusively: a name already taken, including by a dangling
+    # symlink a repository planted (``Path.exists()`` reports those as
+    # absent), moves on to the next number instead of writing through it.
     n = 0
-    while bak_path.exists():
-        n += 1
-        bak_path = target.with_suffix(f"{target.suffix}.bak.{n}")
-    _write_private(bak_path, original_text, mode)
+    while True:
+        suffix = ".bak" if n == 0 else f".bak.{n}"
+        bak_path = target.with_suffix(target.suffix + suffix)
+        try:
+            create_exclusive(bak_path, original_text, mode=mode)
+            break
+        except FileExistsError:
+            n += 1
     result.backup_path = bak_path
 
-    # 2. Write new content to a temp file.
-    tmp_path = target.with_suffix(target.suffix + ".tmp")
-    _write_private(tmp_path, new_text, mode)
-
-    # 3. Atomic rename: replaces the config in one syscall on POSIX.
-    tmp_path.replace(target)
+    # 2. Write the new content to a fresh, randomly named temp file and
+    # rename it over the config in one step. A fixed ``<name>.tmp`` was a
+    # symlink-clobber primitive in a cloned repository (2026-11 hardening).
+    atomic_write(target, new_text, mode=mode)
 
     return result
-
-
-def _write_private(path: Path, text: str, mode: int) -> None:
-    """Write *text* to *path* with permission bits *mode* (never wider)."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-    finally:
-        os.chmod(path, mode)
 
 
 def run_pins(
@@ -275,9 +319,10 @@ def run_pins(
     from mcp_audit.fixer.strategies.pinning import pin_exact  # noqa: PLC0415
 
     result = FixResult(config_path=config_path)
+    _refuse_opencode(config_path)
     if config_path.suffix.lower() == ".toml":
         raise ValueError(
-            f"{config_path} is a TOML file (Codex). mcp-audit edits JSON MCP "
+            f"{config_path} is a TOML file (Codex). Credenzo edits JSON MCP "
             "configs only; apply the pin in this file by hand."
         )
     original_text = config_path.read_text(encoding="utf-8")

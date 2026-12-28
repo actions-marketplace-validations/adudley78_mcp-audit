@@ -8,6 +8,7 @@ import platform
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mcp_audit._paths import find_git_root
 from mcp_audit.analyzers.git_exec import GitSurface, is_bare_repository
 from mcp_audit.gateways import PROJECT_GATEWAY_FILES, user_gateway_config_paths
 from mcp_audit.models import Finding, Severity
@@ -24,6 +25,13 @@ _LOCK_FILENAME = "mcp-lock.json"
 #: auto-discovery but are never written to or verified against
 #: ``mcp-lock.json`` and are left out of the rug-pull state key.
 AGENT_DEFINITION_CLIENT = "claude-code-agent"
+
+#: Client label of a Claude Code **local-scope** server (STORY-0175): an entry
+#: under ``projects.<project path>.mcpServers`` in ``~/.claude.json``, where
+#: ``claude mcp add`` writes by default.  Claude Code loads it only in that
+#: project, and it has precedence over a project or user server of the same
+#: name (https://code.claude.com/docs/en/mcp, "Scope hierarchy and precedence").
+LOCAL_SCOPE_CLIENT = "claude-code-local"
 
 
 @dataclass
@@ -179,6 +187,17 @@ def _get_client_specs() -> list[ClientSpec]:
         )
     )
 
+    # OpenCode — top-level ``mcp`` object in ``~/.config/opencode/opencode.json``
+    # or ``.jsonc`` (JSONC), and in the file ``$OPENCODE_CONFIG`` names
+    # (STORY-0142).  A missing path is simply not there.
+    clients.append(
+        ClientSpec(
+            name=OPENCODE_CLIENT,
+            root_key=OPENCODE_ROOT_KEY,
+            config_paths=opencode_user_config_paths(),
+        )
+    )
+
     return clients
 
 
@@ -192,12 +211,22 @@ CODEX_CLIENT = "codex"
 GEMINI_CLIENT = "gemini-cli"
 CODEX_ROOT_KEY = "mcp_servers"
 
+#: OpenCode (STORY-0142): user and ``$OPENCODE_CONFIG`` files are client
+#: ``opencode``; ``opencode.json(c)`` at the working directory's root is
+#: ``opencode-project`` (a default scan), plain ``opencode`` in the
+#: ``--project`` walk, as for Codex and Gemini CLI.
+OPENCODE_CLIENT = "opencode"
+OPENCODE_ROOT_KEY = "mcp"
+OPENCODE_CONFIG_FILES = ("opencode.json", "opencode.jsonc")
+
 #: Parser dialect for each Codex / Gemini CLI client label.
 _HARNESS_DIALECT: dict[str, str] = {
     CODEX_CLIENT: "codex",
     f"{CODEX_CLIENT}-project": "codex",
     GEMINI_CLIENT: "gemini",
     f"{GEMINI_CLIENT}-project": "gemini",
+    OPENCODE_CLIENT: "opencode",
+    f"{OPENCODE_CLIENT}-project": "opencode",
 }
 
 
@@ -219,6 +248,21 @@ def codex_user_config_path() -> Path:
 def gemini_user_config_path() -> Path:
     """Gemini CLI's user settings file, ``~/.gemini/settings.json``."""
     return _home() / ".gemini" / "settings.json"
+
+
+def opencode_user_config_paths() -> list[Path]:
+    """OpenCode's user-level config files, in the order they are checked.
+
+    ``~/.config/opencode/opencode.json`` and ``.jsonc`` (OpenCode's global
+    config), then the file ``$OPENCODE_CONFIG`` names when it is set and
+    non-empty.  A path that does not exist is dropped by discovery without a
+    message; the variable is only ever used as a file path to read.
+    """
+    paths = [_home() / ".config" / "opencode" / name for name in OPENCODE_CONFIG_FILES]
+    override = os.environ.get("OPENCODE_CONFIG", "").strip()
+    if override:
+        paths.append(Path(override).expanduser())
+    return paths
 
 
 @dataclass
@@ -255,6 +299,44 @@ class DiscoveredConfig:
     # ``None`` lets the parser infer it from the path (a ``.toml`` suffix, or
     # ``.gemini/settings.json``) and otherwise read plain JSON (STORY-0110).
     dialect: str | None = None
+    # Set only on the user's ``~/.claude.json`` in a scan with no explicit
+    # path: the directories whose ``projects.<path>.mcpServers`` entries
+    # parse_config() also returns, as client ``claude-code-local``
+    # (STORY-0175).  Empty everywhere else, so every other caller of
+    # parse_config() reads the file exactly as before.
+    local_project_dirs: tuple[Path, ...] = ()
+
+
+def local_scope_dirs(cwd: Path) -> tuple[Path, ...]:
+    """Directories whose Claude Code local-scope servers a scan from *cwd* reads.
+
+    Claude Code stores a local-scope server "under that project's path" in
+    ``~/.claude.json`` (code.claude.com/docs/en/mcp).  The docs do not say
+    whether that path is the directory Claude Code started in or the
+    repository root, so both count: *cwd*, then each parent up to the git
+    root.  Outside a git repository only *cwd* counts.
+
+    Args:
+        cwd: The scan's working directory.
+
+    Returns:
+        *cwd* first, then its parents up to and including the git root.
+    """
+    try:
+        start = cwd.resolve()
+    except OSError:
+        return (cwd,)
+    dirs = [start]
+    try:
+        root = find_git_root(start)
+    except OSError:
+        root = None
+    if root is not None:
+        current = start
+        while current != root and current.parent != current:
+            current = current.parent
+            dirs.append(current)
+    return tuple(dirs)
 
 
 def _agent_definitions_home() -> Path:
@@ -491,7 +573,7 @@ def build_info_symlink_finding(path: Path, client_name: str) -> Finding:
             f"'{path}' is a symlink ({detail}). This is commonly how dotfile"
             " managers (GNU Stow, chezmoi, yadm, dotbot) keep client configs"
             " under version control — no action is required if this was set"
-            " up intentionally. mcp-audit scanned the file's real content"
+            " up intentionally. Credenzo scanned the file's real content"
             " through the link."
         ),
         evidence=f"Visible path: {path} | Resolved target: {resolved_str}",
@@ -508,7 +590,7 @@ def build_info_symlink_finding(path: Path, client_name: str) -> Finding:
 def build_untraversed_symlink_dir_finding(path: Path, client_name: str) -> Finding:
     """TRUST-005: a symlinked directory was not traversed during discovery.
 
-    mcp-audit never follows a symlinked directory while walking a tree — loop
+    Credenzo never follows a symlinked directory while walking a tree — loop
     and blow-up protection that predates this finding and does not change.
     That refusal used to be entirely silent; this finding makes it visible so
     a config or agent-instruction file nested only inside a symlinked
@@ -524,7 +606,7 @@ def build_untraversed_symlink_dir_finding(path: Path, client_name: str) -> Findi
         server=path.name,
         title="Symlinked directory was not scanned",
         description=(
-            f"'{path}' is a symlinked directory. mcp-audit does not follow"
+            f"'{path}' is a symlinked directory. Credenzo does not follow"
             " symlinked directories while walking a tree (this prevents"
             " symlink loops and runaway recursion), so nothing under this"
             " path was examined by this scan."
@@ -549,6 +631,7 @@ def discover_configs(
     skip_findings: list[Finding] | None = None,
     errors: list[str] | None = None,
     include_gateways: bool = True,
+    include_local_scope: bool = True,
 ) -> list[DiscoveredConfig]:
     """Find all MCP configuration files on this machine.
 
@@ -587,6 +670,13 @@ def discover_configs(
             ``.mcphub/servers.json``, marked ``is_project_scoped``).  Same rules
             as *include_plugins*: on by default, ignored with
             *skip_auto_discovery*; ``lock`` passes ``False``.
+        include_local_scope: Also read the Claude Code **local-scope**
+            servers of the working directory's project from the user's
+            ``~/.claude.json`` (``projects.<path>.mcpServers``), as client
+            ``claude-code-local`` (STORY-0175).  No extra file is returned:
+            the ``~/.claude.json`` entry carries ``local_project_dirs`` and
+            :func:`~mcp_audit.config_parser.parse_config` reads them.  Same
+            rules as *include_plugins*; ``lock`` and ``wrap`` pass ``False``.
 
     Returns:
         List of discovered configuration files.  A candidate that is itself a
@@ -600,8 +690,16 @@ def discover_configs(
     if not skip_auto_discovery:
         # Check known client locations. User-global — info-shaped (TRUST-004)
         # if a symlink: this is exactly the path shape dotfile managers own.
+        opencode_seen: set[Path] = set()
         for spec in _get_client_specs():
             for config_path in spec.config_paths:
+                # ``$OPENCODE_CONFIG`` may name the global file itself: read
+                # each OpenCode file once (STORY-0142).
+                if spec.name == OPENCODE_CLIENT:
+                    key = _resolved_or_self(config_path)
+                    if key in opencode_seen:
+                        continue
+                    opencode_seen.add(key)
                 # An unreadable directory (PermissionError on ~/.codex) is
                 # "not there", never a crash of the whole scan (STORY-0110).
                 if _safe_is_symlink(config_path):
@@ -650,6 +748,11 @@ def discover_configs(
         # user is scanning from, the same GhostApproval risk as the --project
         # walk below — not the $HOME dotfile-manager shape.
         cwd = Path.cwd()
+        if include_local_scope:
+            claude_json = _home() / ".claude.json"
+            for found in discovered:
+                if found.client_name == "claude-code" and found.path == claude_json:
+                    found.local_project_dirs = local_scope_dirs(cwd)
         # A path already discovered above is not added twice: with cwd ==
         # $HOME, .claude/settings.json *is* the user-level file (STORY-0082),
         # and a symlinked ~/.claude must not turn it into a project file with
@@ -715,7 +818,11 @@ def discover_configs(
         # Codex and Gemini CLI project files at the working directory's root
         # (STORY-0110): their MCP servers, as <client>-project, so a repository
         # server never shares a rug-pull key with a same-named user server.
+        # OpenCode's ``opencode.json(c)`` is a *project* file only; a scan run
+        # from ``$HOME`` has no such file of its own, so it is skipped there.
         for rel, client_name, root_key, dialect in _HARNESS_CWD_SPECS:
+            if at_home and client_name == f"{OPENCODE_CLIENT}-project":
+                continue
             _add_cwd_candidate(rel, client_name, root_key, dialect)
 
         # A gateway's project config in the working directory (STORY-0111):
@@ -810,6 +917,8 @@ def discover_configs(
 _HARNESS_CWD_SPECS: tuple[tuple[str, str, str, str], ...] = (
     (".codex/config.toml", "codex-project", "mcp_servers", "codex"),
     (".gemini/settings.json", "gemini-cli-project", "mcpServers", "gemini"),
+    ("opencode.json", "opencode-project", "mcp", "opencode"),
+    ("opencode.jsonc", "opencode-project", "mcp", "opencode"),
 )
 
 
@@ -876,7 +985,7 @@ def discover_project_agent_configs(
     """Walk *root* for subagent definitions (``.claude/agents/**/*.md``).
 
     The ``scan --project`` counterpart of :func:`discover_project_configs`,
-    kept separate so ``mcp-audit lock`` (which records
+    kept separate so ``credenzo lock`` (which records
     :func:`discover_project_configs` output) never sees inline subagent
     servers. Uses the agent-file walk (same depth cap, skip list and symlink
     rules), restricted to the subagent entries of ``AGENT_INSTRUCTION_PATTERNS``.
@@ -992,6 +1101,8 @@ _PROJECT_CONFIG_SPECS: list[tuple[str, str, str]] = [
     (".amazonq/mcp.json", "amazon-q", "mcpServers"),
     (".codex/config.toml", "codex", "mcp_servers"),
     (".gemini/settings.json", "gemini-cli", "mcpServers"),
+    ("opencode.json", "opencode", "mcp"),
+    ("opencode.jsonc", "opencode", "mcp"),
 ]
 
 # Non-MCP IDE auto-execution surfaces (TRUST-003). These files have no
@@ -1004,7 +1115,7 @@ _PROJECT_CONFIG_SPECS: list[tuple[str, str, str]] = [
 # via the official MCP Registry) planted a `.claude/settings.json`
 # SessionStart hook (already covered by CFHYG-005/HOOK-001/002) AND a
 # `.vscode/tasks.json` task with `"runOn": "folderOpen"` — the second file
-# was previously invisible to mcp-audit.
+# was previously invisible to Credenzo.
 #
 # TRUST-008 (STORY-0090) adds other harnesses' repo-planted auto-run files,
 # each confirmed from the vendor's own docs (see docs/agent-execution-surface.md):
@@ -1099,7 +1210,7 @@ def discover_project_configs(
 ) -> list[DiscoveredConfig]:
     """Walk a repository tree and find all project-level MCP config files.
 
-    This function is the discovery back-end for ``mcp-audit scan --project``.
+    This function is the discovery back-end for ``credenzo scan --project``.
     It is entirely separate from :func:`discover_configs` and does **not**
     alter the default scan behaviour.
 
@@ -1126,7 +1237,7 @@ def discover_project_configs(
         include_gateways: Also return MCP gateway project configs
             (:data:`mcp_audit.gateways.PROJECT_GATEWAY_FILES`, STORY-0111),
             with the same symlink rules.  ``scan --project`` passes ``True``;
-            ``mcp-audit lock`` does not, so locks never record gateway
+            ``credenzo lock`` does not, so locks never record gateway
             upstreams.
 
     Returns:
@@ -1162,6 +1273,7 @@ def discover_project_configs(
                         is_project_scoped=True,
                         is_symlink=True,
                         symlink_root=root,
+                        dialect=_HARNESS_DIALECT.get(client_name),
                     )
                 )
                 continue
@@ -1172,6 +1284,7 @@ def discover_project_configs(
                         root_key=root_key,
                         path=candidate,
                         is_project_scoped=True,
+                        dialect=_HARNESS_DIALECT.get(client_name),
                     )
                 )
 
@@ -1199,10 +1312,11 @@ def discover_project_configs(
 
 
 def _is_user_harness_config(config: DiscoveredConfig) -> bool:
-    """True when a project-walk candidate is the user's own Codex/Gemini file.
+    """True when a project-walk candidate is the user's own Codex/Gemini/OpenCode file.
 
-    Walking ``$HOME`` (``scan --project ~``) reaches ``~/.codex/config.toml``
-    and ``~/.gemini/settings.json``, which are user-level config, not a
+    Walking ``$HOME`` (``scan --project ~``) reaches ``~/.codex/config.toml``,
+    ``~/.gemini/settings.json`` and ``~/.config/opencode/opencode.json(c)``
+    (or the file ``$OPENCODE_CONFIG`` names), which are user-level config, not a
     repository's.  Codex skips a ``.codex`` directory that is ``$CODEX_HOME``
     and Gemini CLI skips workspace settings that are the user settings, so
     the walk does the same instead of reporting the user's own servers as
@@ -1213,18 +1327,17 @@ def _is_user_harness_config(config: DiscoveredConfig) -> bool:
     repository's (TRUST-002).  With ``CODEX_HOME`` set elsewhere, ``~/.codex``
     is an ordinary project layer to Codex, and to the walk.
     """
-    user_paths = {
-        "codex": codex_user_config_path(),
-        "gemini-cli": gemini_user_config_path(),
+    user_paths: dict[str, list[Path]] = {
+        "codex": [codex_user_config_path()],
+        "gemini-cli": [gemini_user_config_path()],
+        OPENCODE_CLIENT: opencode_user_config_paths(),
     }
-    user_path = user_paths.get(config.client_name)
-    if user_path is None:
-        return False
-    return (
+    return any(
         config.path.name == user_path.name
         and config.path.parent.name == user_path.parent.name
         and _resolved_or_self(config.path.parent.parent)
         == _resolved_or_self(user_path.parent.parent)
+        for user_path in user_paths.get(config.client_name, [])
     )
 
 

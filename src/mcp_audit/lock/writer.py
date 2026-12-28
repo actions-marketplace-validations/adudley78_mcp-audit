@@ -8,12 +8,12 @@ existing file was read.  :func:`serialize` then renders the *whole* document,
 including those foreign sections, through
 :func:`mcp_audit.advisory.canonical.canonicalize` — the format-level
 requirement ADR-0005 §2 places on ``mcp-lock.json`` so that two independent,
-possibly cross-language producers (mcp-audit and the #88 tree generator)
+possibly cross-language producers (Credenzo and the #88 tree generator)
 always agree on the bytes for a value neither one has changed.
 
-mcp-audit's own ``checksum`` covers only the sub-document it owns
+Credenzo's own ``checksum`` covers only the sub-document it owns
 (:func:`mcp_audit.lock.model.owned_subdocument`) — see ADR-0005 §10. The
-``tools`` section, once ``lock --connect`` has populated it, is mcp-audit's
+``tools`` section, once ``lock --connect`` has populated it, is Credenzo's
 too and carries its own ``_checksum`` (:mod:`mcp_audit.lock.tool_digests`).
 """
 
@@ -21,12 +21,13 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from mcp_audit import __version__
+from mcp_audit._fs import atomic_write
 from mcp_audit.advisory.canonical import CanonicalError, canonicalize
 from mcp_audit.analyzers.rug_pull import compute_hashes, server_key
-from mcp_audit.lock import section_digests, tool_digests
+from mcp_audit.lock import guardrail_section, section_digests, tool_digests
 from mcp_audit.lock.identity import build_identity, relative_config_path
 from mcp_audit.lock.model import (
     LOCK_VERSION,
@@ -39,6 +40,7 @@ from mcp_audit.lock.model import (
 from mcp_audit.lock.resolve import resolve_package
 from mcp_audit.models import ServerConfig
 from mcp_audit.registry.loader import KnownServerRegistry
+from mcp_audit.runtime.wrapping import wrapper_digest
 
 
 class LockWriteError(Exception):
@@ -98,6 +100,16 @@ def _relative_config_path(config_path: Path, root: Path) -> str:
     return relative if relative is not None else config_path.resolve().name
 
 
+def _file_name(command: str) -> str:
+    """Return the file name of *command*, for a POSIX or a Windows path.
+
+    Same rule as ``runtime.wrapping.is_wrapper_command``: ``PurePath`` of the
+    platform that runs ``lock`` reads ``C:\\tools\\credenzo.exe`` as one name
+    on macOS and Linux.
+    """
+    return PurePath(command.replace("\\", "/")).name
+
+
 def build_entry(
     server: ServerConfig,
     root: Path,
@@ -137,7 +149,7 @@ def build_entry(
         if registry_entry is not None:
             capabilities = registry_entry.capabilities
 
-    return {
+    entry = {
         "client": server.client,
         "name": server.name,
         "config": _relative_config_path(server.config_path, root),
@@ -149,6 +161,18 @@ def build_entry(
         "first_locked": (existing or {}).get("first_locked", now),
         "hashes": compute_hashes(server),
     }
+    wrapper = server.raw.get("command") if server.wrapped else None
+    if isinstance(wrapper, str) and wrapper != _file_name(wrapper):
+        # The entry launches through `credenzo run` at a written path.  The
+        # person who locks it approves that path; its digest (never the path)
+        # lets `lock --verify` on another machine tell it from a file that is
+        # only named like Credenzo (STORY-0178).  A bare name is not recorded
+        # (what it runs is whatever PATH finds), and an entry that is not
+        # wrapped is written exactly as before.  ``_file_name`` reads a
+        # Windows path as a path on every platform, so the same config gives
+        # the same record wherever `lock` runs.
+        entry["wrapper"] = wrapper_digest(wrapper)
+    return entry
 
 
 def regenerate(
@@ -159,6 +183,7 @@ def regenerate(
     offline: bool,
     registry: KnownServerRegistry | None,
     tool_records: dict[str, dict] | None = None,
+    guardrail_entries: dict[str, dict] | None = None,
 ) -> dict:
     """Build the new full lock document from the current server list.
 
@@ -169,7 +194,7 @@ def regenerate(
     :func:`mcp_audit.lock.tool_digests.merge_section`: records from
     *tool_records* replace earlier ones, records for servers no longer locked
     are dropped, and the rest carry forward.  Used by both
-    ``mcp-audit lock`` and ``mcp-audit lock --accept``: the two commands
+    ``credenzo lock`` and ``credenzo lock --accept``: the two commands
     perform the same regeneration; ``--accept`` exists as the explicit,
     named step in the "review the drift, then re-lock" workflow.
 
@@ -182,6 +207,11 @@ def regenerate(
         registry: The known-server registry.
         tool_records: ``{lock key: tool_digests.server_record(...)}`` from
             ``lock --connect``; ``None`` when tools were not enumerated.
+        guardrail_entries: ``{repo-relative path: guardrail_section.entry(...)}``
+            for the repository's own guardrail files (STORY-0143). An empty
+            dict drops an owned ``guardrails`` section; ``None`` leaves the
+            existing one as it is. Another producer's ``guardrails`` section
+            is never touched.
 
     Returns:
         The new full document, including a freshly computed ``checksum``
@@ -197,18 +227,18 @@ def regenerate(
             With *tool_records*, a section that fails its checksum is
             discarded and only this run's records are written. Also raised
             when *existing_doc* declares a ``lock_version`` newer than this
-            mcp-audit writes (rewriting it would silently downgrade the
+            Credenzo writes (rewriting it would silently downgrade the
             file), or its ``section_digests`` is not an object.
 
     The document is written as ``lock_version`` 2: ``section_digests`` keeps
-    every other producer's entries verbatim and recomputes mcp-audit's own
+    every other producer's entries verbatim and recomputes Credenzo's own
     (:func:`mcp_audit.lock.section_digests.merge`).
     """
     newer = unsupported_version(existing_doc or {})
     if newer is not None:
         raise LockWriteError(
             f"The existing lock declares lock_version {newer}, newer than this "
-            f"mcp-audit writes ({LOCK_VERSION}). Upgrade mcp-audit rather than "
+            f"Credenzo writes ({LOCK_VERSION}). Upgrade Credenzo rather than "
             "overwrite it — see docs/lock.md."
         )
     existing_servers: dict = (existing_doc or {}).get("servers", {})
@@ -242,15 +272,25 @@ def regenerate(
             if tool_records is None:
                 raise LockWriteError(
                     "The lock's `tools` section does not match its own "
-                    "checksum (hand-edited or corrupted), so mcp-audit will not "
+                    "checksum (hand-edited or corrupted), so Credenzo will not "
                     "carry it forward. Inspect `git diff mcp-lock.json`, then "
                     "re-record it from the live servers with "
-                    "`mcp-audit lock --accept --connect`."
+                    "`credenzo lock --accept --connect`."
                 )
             existing_tools = None  # start over: keep nothing from it
         doc[tool_digests.TOOLS_KEY] = tool_digests.merge_section(
             existing_tools, tool_records or {}, keep_keys=set(new_servers)
         )
+
+    existing_guards = doc.get(guardrail_section.GUARDRAILS_KEY)
+    if guardrail_entries is not None and (
+        existing_guards is None or guardrail_section.is_owned(existing_guards)
+    ):
+        built = guardrail_section.build_section(guardrail_entries)
+        if built is None:
+            doc.pop(guardrail_section.GUARDRAILS_KEY, None)
+        else:
+            doc[guardrail_section.GUARDRAILS_KEY] = built
 
     doc["lock_version"] = LOCK_VERSION
     doc["generated_by"] = f"mcp-audit/{__version__}"
@@ -263,7 +303,7 @@ def regenerate(
     except ValueError as exc:  # includes CanonicalError
         raise LockWriteError(
             f"Cannot write `{SECTION_DIGESTS_KEY}`: {exc}. Inspect "
-            "`mcp-lock.json`; mcp-audit will not overwrite another producer's "
+            "`mcp-lock.json`; Credenzo will not overwrite another producer's "
             "entries — see docs/lock.md."
         ) from None
     doc["checksum"] = compute_checksum(doc)
@@ -283,7 +323,7 @@ def check_tools_writable(existing_doc: dict | None) -> None:
 
     Raises:
         LockWriteError: ``tools`` belongs to another producer or to a newer
-            mcp-audit schema (ADR-0005 §1: never overwrite another
+            Credenzo schema (ADR-0005 §1: never overwrite another
             producer's section).
     """
     section = (existing_doc or {}).get(tool_digests.TOOLS_KEY)
@@ -293,8 +333,8 @@ def check_tools_writable(existing_doc: dict | None) -> None:
     raise LockWriteError(
         "The lock's `tools` section was written by "
         f"{producer or 'another tool'!s} (or a newer mcp-audit), so "
-        "mcp-audit will not overwrite it. Remove that section first if "
-        "mcp-audit should record tool definitions here — see docs/lock.md."
+        "Credenzo will not overwrite it. Remove that section first if "
+        "Credenzo should record tool definitions here — see docs/lock.md."
     )
 
 
@@ -336,24 +376,27 @@ def serialize(doc: dict) -> bytes:
     except CanonicalError:
         offending = _find_oversized_key(doc)
         raise LockWriteError(
-            f"{offending!r} section is too large for mcp-audit to process "
+            f"{offending!r} section is too large for Credenzo to process "
             "safely (exceeds an internal canonicalization size bound), or "
             "holds text with no canonical encoding (a lone UTF-16 surrogate). "
-            "This is a limitation of mcp-audit's own processing, not a "
+            "This is a limitation of Credenzo's own processing, not a "
             "problem with your lock file — see docs/lock.md."
         ) from None
 
 
 def write_atomic(path: Path, data: bytes) -> None:
-    """Write *data* to *path* atomically (``.tmp`` + rename), like ``fix --apply``.
+    """Write *data* to *path* atomically, like ``fix --apply``.
+
+    The lock lives in a repository, so the temporary file is never a fixed
+    ``<name>.tmp`` (a repo can plant that as a symlink); see
+    :func:`mcp_audit._fs.atomic_write`. Written owner-only (0o600): git
+    records no read bits, so a teammate's checkout gets their own umask.
 
     Args:
         path: Destination file path.
         data: Bytes to write.
     """
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_bytes(data)
-    tmp_path.replace(path)
+    atomic_write(path, data)
 
 
 def write_lock(path: Path, doc: dict) -> None:

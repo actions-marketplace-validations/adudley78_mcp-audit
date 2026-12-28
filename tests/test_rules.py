@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 
-from mcp_audit.models import ServerConfig, Severity, TransportType
+from mcp_audit.models import Finding, ServerConfig, Severity, TransportType
 from mcp_audit.rules.engine import (
     CompoundOperator,
     MatchCondition,
@@ -2200,6 +2200,183 @@ class TestComm034GodKey:
         assert "COMM-034" in rule_ids
 
 
+# ── COMM-036 / COMM-037: container launched with host access (issue #251) ─────
+
+_DOCKER_IMAGE = "ghcr.io/example/mcp-server"
+
+
+def _ids(rule_id: str, community_rules_dir: Path, **server_kwargs: object) -> list[str]:
+    """IDs of the findings a single rule produces for one server.
+
+    Asserting on this rule's own finding keeps these tests independent of other
+    analyzers. The whole-pipeline finding list for the same docker shapes is
+    pinned in ``tests/test_toxic_flow.py::TestContainerNetworkFlagsFullScan``.
+    """
+    rule = _load_rule(rule_id, community_rules_dir)
+    findings = RuleEngine([rule]).match_server(_make_server(**server_kwargs))
+    return [f.id for f in findings]
+
+
+class TestComm036HostTakeoverFlags:
+    """COMM-036 (HIGH): docker/podman launched with a flag that hands over the host."""
+
+    def test_rule_loads_with_expected_metadata(self, community_rules_dir: Path) -> None:
+        rule = _load_rule("COMM-036", community_rules_dir)
+        assert rule.severity == Severity.HIGH
+        assert "MCP05" in rule.owasp_mcp_top_10
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            # The issue's "should fire" example: Docker socket mounted.
+            [
+                "run",
+                "-i",
+                "--rm",
+                "-v",
+                "/var/run/docker.sock:/var/run/docker.sock",
+                _DOCKER_IMAGE,
+            ],
+            ["run", "--privileged", _DOCKER_IMAGE],
+            ["run", "--privileged=true", _DOCKER_IMAGE],
+            ["run", "--pid=host", _DOCKER_IMAGE],
+            ["run", "--pid", "host", _DOCKER_IMAGE],
+            [
+                "run",
+                "--mount",
+                "type=bind,source=/var/run/docker.sock,target=/x",
+                _DOCKER_IMAGE,
+            ],
+        ],
+    )
+    def test_fires_on_each_host_takeover_flag(
+        self, community_rules_dir: Path, args: list[str]
+    ) -> None:
+        assert _ids("COMM-036", community_rules_dir, command="docker", args=args) == [
+            "COMM-036"
+        ]
+
+    def test_fires_for_podman_socket(self, community_rules_dir: Path) -> None:
+        args = [
+            "run",
+            "--volume=/run/podman/podman.sock:/run/podman/podman.sock",
+            "img",
+        ]
+        assert _ids("COMM-036", community_rules_dir, command="podman", args=args) == [
+            "COMM-036"
+        ]
+
+    def test_fires_for_full_path_to_docker(self, community_rules_dir: Path) -> None:
+        assert _ids(
+            "COMM-036",
+            community_rules_dir,
+            command="/usr/bin/docker",
+            args=["run", "--privileged", _DOCKER_IMAGE],
+        ) == ["COMM-036"]
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            # The issue's "should not fire" example.
+            [
+                "run",
+                "-i",
+                "--rm",
+                "-e",
+                "GITHUB_PERSONAL_ACCESS_TOKEN",
+                "ghcr.io/github/github-mcp-server",
+            ],
+            ["run", "--privileged=false", _DOCKER_IMAGE],
+            ["run", "--network=none", _DOCKER_IMAGE],
+            ["run", "--network", "bridge", _DOCKER_IMAGE],
+            ["run", "-v", "/data/docker.socket:/x", _DOCKER_IMAGE],
+        ],
+    )
+    def test_silent_on_safe_docker_args(
+        self, community_rules_dir: Path, args: list[str]
+    ) -> None:
+        assert _ids("COMM-036", community_rules_dir, command="docker", args=args) == []
+
+    def test_silent_when_command_is_not_a_container_engine(
+        self, community_rules_dir: Path
+    ) -> None:
+        """The flags alone do not fire the rule: the command must be docker/podman."""
+        assert (
+            _ids(
+                "COMM-036",
+                community_rules_dir,
+                command="node",
+                args=["server.js", "--privileged", "--pid=host", "docker.sock"],
+            )
+            == []
+        )
+
+    def test_host_network_alone_is_comm_037_not_comm_036(
+        self, community_rules_dir: Path
+    ) -> None:
+        args = ["run", "--network=host", _DOCKER_IMAGE]
+        assert _ids("COMM-036", community_rules_dir, command="docker", args=args) == []
+
+
+class TestComm037HostNetwork:
+    """COMM-037 (MEDIUM): docker/podman launched on the host network."""
+
+    def test_rule_loads_with_expected_metadata(self, community_rules_dir: Path) -> None:
+        rule = _load_rule("COMM-037", community_rules_dir)
+        assert rule.severity == Severity.MEDIUM
+        assert "MCP05" in rule.owasp_mcp_top_10
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["run", "--network=host", _DOCKER_IMAGE],
+            ["run", "--net=host", _DOCKER_IMAGE],
+            ["run", "--network", "host", _DOCKER_IMAGE],
+        ],
+    )
+    def test_fires_on_host_network(
+        self, community_rules_dir: Path, args: list[str]
+    ) -> None:
+        assert _ids("COMM-037", community_rules_dir, command="docker", args=args) == [
+            "COMM-037"
+        ]
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["run", "--network=none", _DOCKER_IMAGE],
+            ["run", "--network", "bridge", _DOCKER_IMAGE],
+            ["run", "--network=my-net", _DOCKER_IMAGE],
+            ["run", "--privileged", "--pid=host", _DOCKER_IMAGE],
+            [
+                "run",
+                "-i",
+                "--rm",
+                "-e",
+                "GITHUB_PERSONAL_ACCESS_TOKEN",
+                "ghcr.io/github/github-mcp-server",
+            ],
+        ],
+    )
+    def test_silent_on_other_networks_and_flags(
+        self, community_rules_dir: Path, args: list[str]
+    ) -> None:
+        assert _ids("COMM-037", community_rules_dir, command="docker", args=args) == []
+
+    def test_silent_when_command_is_not_a_container_engine(
+        self, community_rules_dir: Path
+    ) -> None:
+        assert (
+            _ids(
+                "COMM-037",
+                community_rules_dir,
+                command="node",
+                args=["server.js", "--network=host"],
+            )
+            == []
+        )
+
+
 # ── STORY-0067: STDIO-001 / STDIO-002a / STDIO-002b — launch-command trust
 # boundary. See humans/decisions/2026-09-09-stdio-001-002-design.md (marcus
 # repo) for the full design, including the amendment dropping the
@@ -2660,3 +2837,248 @@ class TestReportOption:
             _make_server(args=["--api-key", "plainsecretvalue"])
         )
         assert "plainsecretvalue" not in finding.evidence
+
+
+_PRIVATE_INDEX = "https://pypi.example.internal/simple"
+
+
+def _index_rule_findings(
+    rule_id: str, community_rules_dir: Path, command: str, args: list[str]
+) -> list[Finding]:
+    """Run one of the package-index rules (COMM-038/039) on a single server."""
+    rule = _load_rule(rule_id, community_rules_dir)
+    return RuleEngine([rule]).match_server(_make_server(command=command, args=args))
+
+
+class TestComm038ExtraIndexUrl:
+    def test_fires_on_separated_flag(self, community_rules_dir: Path) -> None:
+        findings = _index_rule_findings(
+            "COMM-038",
+            community_rules_dir,
+            "uvx",
+            ["--extra-index-url", _PRIVATE_INDEX, "acme-mcp-server"],
+        )
+        assert findings, "--extra-index-url should fire COMM-038"
+
+    def test_fires_on_joined_flag(self, community_rules_dir: Path) -> None:
+        findings = _index_rule_findings(
+            "COMM-038",
+            community_rules_dir,
+            "pip",
+            [f"--extra-index-url={_PRIVATE_INDEX}", "acme-mcp-server"],
+        )
+        assert findings, "--extra-index-url=URL should fire COMM-038"
+
+    def test_fires_on_pipx_pip_args(self, community_rules_dir: Path) -> None:
+        # pipx has no --extra-index-url of its own; it passes it through
+        # --pip-args, joined with '=' or as one quoted value.
+        for args in (
+            [f"--pip-args=--extra-index-url={_PRIVATE_INDEX}", "run", "acme"],
+            ["run", "--pip-args", f"--extra-index-url {_PRIVATE_INDEX}", "acme"],
+        ):
+            findings = _index_rule_findings(
+                "COMM-038", community_rules_dir, "pipx", args
+            )
+            assert findings, f"pipx {args} should fire COMM-038"
+
+    def test_fires_on_uv_index_flag(self, community_rules_dir: Path) -> None:
+        findings = _index_rule_findings(
+            "COMM-038",
+            community_rules_dir,
+            "uvx",
+            ["--index", _PRIVATE_INDEX, "acme-mcp-server"],
+        )
+        assert findings, "uv --index should fire COMM-038"
+
+    def test_fires_on_installer_by_path(self, community_rules_dir: Path) -> None:
+        for command in ("/opt/homebrew/bin/uvx", "C:\\Tools\\uv.exe"):
+            findings = _index_rule_findings(
+                "COMM-038",
+                community_rules_dir,
+                command,
+                ["tool", "run", "--index", _PRIVATE_INDEX, "acme"],
+            )
+            assert findings, f"{command} should be recognised as an installer"
+
+    def test_index_url_does_not_fire_the_extra_rule(
+        self, community_rules_dir: Path
+    ) -> None:
+        findings = _index_rule_findings(
+            "COMM-038",
+            community_rules_dir,
+            "pipx",
+            ["--index-url", "https://internal.example/simple", "acme-server"],
+        )
+        assert not findings, "--index-url belongs to COMM-039, not COMM-038"
+
+    def test_index_strategy_does_not_fire(self, community_rules_dir: Path) -> None:
+        findings = _index_rule_findings(
+            "COMM-038",
+            community_rules_dir,
+            "uvx",
+            ["--index-strategy", "first-index", "acme-server"],
+        )
+        assert not findings, "--index-strategy is not an index"
+
+    def test_does_not_fire_on_plain_install(self, community_rules_dir: Path) -> None:
+        findings = _index_rule_findings(
+            "COMM-038",
+            community_rules_dir,
+            "uvx",
+            ["mcp-server-git", "--repository", "/path/to/repo"],
+        )
+        assert not findings, "no extra index flag should not fire COMM-038"
+
+    def test_does_not_fire_on_other_commands(self, community_rules_dir: Path) -> None:
+        for command in ("docker", "node", "python", "uvicorn"):
+            findings = _index_rule_findings(
+                "COMM-038",
+                community_rules_dir,
+                command,
+                ["--index", _PRIVATE_INDEX, "server.js"],
+            )
+            assert not findings, f"{command} is not a package installer"
+
+    def test_evidence_does_not_include_the_url(self, community_rules_dir: Path) -> None:
+        for args in (
+            ["--extra-index-url", _PRIVATE_INDEX, "acme-mcp-server"],
+            [f"--extra-index-url={_PRIVATE_INDEX}", "acme-mcp-server"],
+        ):
+            (finding,) = _index_rule_findings(
+                "COMM-038", community_rules_dir, "uvx", args
+            )
+            assert "pypi.example.internal" not in finding.evidence
+            assert "pypi.example.internal" not in finding.description
+
+
+class TestComm039IndexUrlRegistry:
+    def test_fires_on_index_url(self, community_rules_dir: Path) -> None:
+        findings = _index_rule_findings(
+            "COMM-039",
+            community_rules_dir,
+            "uvx",
+            ["--index-url", "https://internal.example/simple", "acme-server"],
+        )
+        assert findings, "--index-url should fire COMM-039"
+
+    def test_fires_on_pip_short_form(self, community_rules_dir: Path) -> None:
+        for command in ("pipx", "pip", "uvx"):
+            findings = _index_rule_findings(
+                "COMM-039",
+                community_rules_dir,
+                command,
+                ["-i", "https://internal.example/simple", "acme-server"],
+            )
+            assert findings, f"{command} -i URL should fire COMM-039"
+
+    def test_fires_on_uv_default_index(self, community_rules_dir: Path) -> None:
+        findings = _index_rule_findings(
+            "COMM-039",
+            community_rules_dir,
+            "uvx",
+            ["--default-index", "https://internal.example/simple", "acme-server"],
+        )
+        assert findings, "uv --default-index should fire COMM-039"
+
+    def test_fires_on_npm_registry(self, community_rules_dir: Path) -> None:
+        for command, args in (
+            ("npx", ["--registry", "https://npm.example.internal", "acme-server"]),
+            ("npx", ["--registry=https://npm.example.internal", "-y", "acme"]),
+            ("npm", ["exec", "--registry", "https://npm.example.internal", "acme"]),
+            ("C:\\Program Files\\nodejs\\npx.cmd", ["--registry=https://r.example"]),
+        ):
+            findings = _index_rule_findings(
+                "COMM-039", community_rules_dir, command, args
+            )
+            assert findings, f"{command} {args} should fire COMM-039"
+
+    def test_fires_on_scoped_npm_registry(self, community_rules_dir: Path) -> None:
+        findings = _index_rule_findings(
+            "COMM-039",
+            community_rules_dir,
+            "npx",
+            ["--@acme:registry=https://npm.example.internal", "-y", "@acme/server"],
+        )
+        assert findings, "a scoped --@scope:registry should fire COMM-039"
+
+    def test_docker_run_interactive_does_not_fire(
+        self, community_rules_dir: Path
+    ) -> None:
+        # `docker run -i --rm image` is how most container MCP servers launch:
+        # -i keeps stdin open, it has nothing to do with a package index.
+        for args in (
+            ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server"],
+            ["run", "-i", "--rm", "-e", "API_URL=https://api.example", "image"],
+        ):
+            for command in ("docker", "podman"):
+                findings = _index_rule_findings(
+                    "COMM-039", community_rules_dir, command, args
+                )
+                assert not findings, f"{command} {args} must not fire COMM-039"
+
+    def test_short_flag_without_a_url_does_not_fire(
+        self, community_rules_dir: Path
+    ) -> None:
+        # Servers take their own -i / --registry flags after the package name.
+        for args in (
+            ["-y", "acme-server", "-i", "input.txt"],
+            ["-y", "registry-mcp", "--registry", "ghcr.io"],
+        ):
+            findings = _index_rule_findings(
+                "COMM-039", community_rules_dir, "npx", args
+            )
+            assert not findings, f"npx {args} must not fire COMM-039"
+
+    def test_does_not_fire_on_other_commands(self, community_rules_dir: Path) -> None:
+        for command in ("docker", "node", "python", "deno"):
+            findings = _index_rule_findings(
+                "COMM-039",
+                community_rules_dir,
+                command,
+                ["--index-url", "https://internal.example/simple", "server"],
+            )
+            assert not findings, f"{command} is not a package installer"
+
+    def test_extra_index_does_not_fire_the_replace_rule(
+        self, community_rules_dir: Path
+    ) -> None:
+        findings = _index_rule_findings(
+            "COMM-039",
+            community_rules_dir,
+            "uvx",
+            ["--extra-index-url", _PRIVATE_INDEX, "acme-mcp-server"],
+        )
+        assert not findings, "--extra-index-url belongs to COMM-038, not COMM-039"
+
+    def test_uv_index_does_not_fire_the_replace_rule(
+        self, community_rules_dir: Path
+    ) -> None:
+        findings = _index_rule_findings(
+            "COMM-039",
+            community_rules_dir,
+            "uvx",
+            ["--index", "https://internal.example/simple", "acme-server"],
+        )
+        assert not findings, "uv --index belongs to COMM-038, not COMM-039"
+
+    def test_does_not_fire_on_plain_install(self, community_rules_dir: Path) -> None:
+        findings = _index_rule_findings(
+            "COMM-039",
+            community_rules_dir,
+            "npx",
+            ["-y", "@modelcontextprotocol/server-git"],
+        )
+        assert not findings, "no index/registry flag should not fire COMM-039"
+
+    def test_evidence_does_not_include_the_url(self, community_rules_dir: Path) -> None:
+        for command, args in (
+            ("uvx", ["-i", "https://internal.example/simple", "acme"]),
+            ("uvx", ["--index-url=https://internal.example/simple", "acme"]),
+            ("npx", ["--registry=https://internal.example", "acme"]),
+            ("npx", ["--@acme:registry=https://internal.example", "@acme/s"]),
+        ):
+            (finding,) = _index_rule_findings(
+                "COMM-039", community_rules_dir, command, args
+            )
+            assert "internal.example" not in finding.evidence
+            assert "internal.example" not in finding.description

@@ -1,6 +1,7 @@
 """Signed, OSV-compatible security advisories for MCP server packages.
 
-There is no CVE/OSV/NVD equivalent for MCP servers. This subsystem turns mcp-audit
+CVE, GHSA and OSV records name a fault in a package version, not a fault in how a
+server is set up on one machine. This subsystem turns mcp-audit
 scan findings into advisory records that any osv-scanner-compatible tool can already
 consume, carrying MCP-specific and OWASP MCP Top 10 metadata under the
 ``affected[].database_specific`` extension point OSV reserves for exactly this.
@@ -12,7 +13,7 @@ Module map:
 ``canonical``  RFC 8785 (JCS) canonicalization, the input to every signature
 ``freshness``  snapshot_version / expires / published_at on index.json only
 ``feed``       building advisories from findings and writing the feed to disk
-``sign``       cosign / minisign signing and ``mcp-audit feed verify``
+``sign``       cosign / minisign signing and ``credenzo feed verify``
 
 The vendored OSV 1.6.0 JSON schema lives in ``osv_schema/`` so validation works
 offline and in the PyInstaller binary.

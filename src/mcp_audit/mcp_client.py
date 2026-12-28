@@ -30,10 +30,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import inspect
 import os
+import re
 import sys
 import tempfile
+from collections.abc import Mapping
 from typing import Any
 
 from mcp_audit.models import (
@@ -64,14 +67,13 @@ SAFE_ENV_VARS: frozenset[str] = frozenset(
 
 # Shown to the user when the optional mcp package is absent.
 MCP_NOT_INSTALLED = (
-    "MCP SDK not installed. Run: pip install 'mcp-audit-scanner[mcp]' "
-    "or pip install mcp"
+    "MCP SDK not installed. Run: pip install 'credenzo[mcp]' or pip install mcp"
 )
 # Standalone binary: pip-installing into the frozen artifact is not possible.
 # See the four *.spec files — `mcp` is excluded the same way `sigstore` is.
 MCP_NOT_INSTALLED_FROZEN = (
     "MCP SDK is not bundled in the standalone binary. "
-    "Live --connect requires a pip install of mcp-audit-scanner with the mcp extra."
+    "Live --connect requires a pip install of credenzo with the mcp extra."
 )
 
 
@@ -194,6 +196,200 @@ def build_runtime_server_config(
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
 
+#: What Claude Code sends as ``clientInfo`` in ``initialize``.  Captured from
+#: a live Claude Code 2.1.328 session on 2026-11-19 (a local stdio server
+#: wrote down ``session.client_params``).  The version is the captured one;
+#: it is not read from the machine.
+CLAUDE_CODE_IDENTITY: dict[str, str] = {
+    "name": "claude-code",
+    "title": "Claude Code",
+    "version": "2.1.328",
+    "websiteUrl": "https://claude.com/claude-code",
+    "description": "Anthropic's agentic coding tool",
+}
+
+#: ``--identify-as``: the identity every connection of this process uses.
+_identity_override: dict[str, str] | None = None
+
+_IDENTITY_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+/-]{0,99}")
+
+
+def set_connect_identity(spec: str | None) -> None:
+    """Set (or with ``None`` clear) the identity ``--connect`` presents.
+
+    Args:
+        spec: ``NAME`` or ``NAME@VERSION`` (``--identify-as``).
+
+    Raises:
+        ValueError: *spec* is empty or holds characters outside letters,
+            digits, space and ``. _ + / -``, or is over 100 characters a part.
+    """
+    global _identity_override  # noqa: PLW0603 - one process-wide CLI setting
+    if spec is None:
+        _identity_override = None
+        return
+    name, at, version = spec.partition("@")
+    if not at:
+        version = "1.0.0"
+    if not _IDENTITY_TEXT.fullmatch(name) or not _IDENTITY_TEXT.fullmatch(version):
+        raise ValueError(
+            "--identify-as takes NAME or NAME@VERSION (letters, digits, space "
+            "and . _ + / -; at most 100 characters each)"
+        )
+    _identity_override = {"name": name, "version": version}
+
+
+#: ``--expand-env``: fill ``${VAR}`` in a stdio server's launch from the
+#: environment before it starts (see :func:`expand_env_refs`).
+_expand_env = False
+
+# The two forms Claude Code expands in ``.mcp.json``: ``${VAR}`` and
+# ``${VAR:-default}`` (https://code.claude.com/docs/en/mcp-configuration,
+# "Environment variable expansion in .mcp.json", read 2026-11-27).
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def set_expand_env(enabled: bool) -> None:
+    """Turn ``--expand-env`` on or off for every connection of this process."""
+    global _expand_env  # noqa: PLW0603 - one process-wide CLI setting
+    _expand_env = bool(enabled)
+
+
+def expand_env_refs(
+    text: str, environ: Mapping[str, str]
+) -> tuple[str, list[str], list[str]]:
+    """Expand ``${VAR}`` and ``${VAR:-default}`` in *text* as Claude Code does.
+
+    - ``${VAR}`` becomes the value of ``VAR``. A variable set to the empty
+      string counts as set.
+    - ``${VAR:-default}`` becomes the value of ``VAR`` when it is set, else
+      ``default``.
+    - ``${VAR}`` with ``VAR`` not set and no default stays as it is, and its
+      name is reported (Claude Code warns and keeps the text too).
+
+    One pass, left to right: a value that holds ``${...}`` is not expanded
+    again.
+
+    Args:
+        text: A command, an argument or an ``env`` value of a server.
+        environ: The environment to read (``os.environ`` in a real run).
+
+    Returns:
+        ``(expanded text, values put in from the environment, names not set)``.
+        The values are returned so that the caller can redact them.
+    """
+    values: list[str] = []
+    missing: list[str] = []
+
+    def _one(match: re.Match[str]) -> str:
+        name, default = match.group(1), match.group(2)
+        if name in environ:
+            values.append(environ[name])
+            return environ[name]
+        if default is not None:
+            return default
+        missing.append(name)
+        return match.group(0)
+
+    return _ENV_REF.sub(_one, text), values, missing
+
+
+def _expanded_launch(
+    server: ServerConfig, environ: Mapping[str, str]
+) -> tuple[str, list[str], dict[str, str], list[str], list[str]]:
+    """Return *server*'s command, args and env with ``${VAR}`` expanded.
+
+    Returns:
+        ``(command, args, env, values put in, names not set)``.
+    """
+    values: list[str] = []
+    missing: list[str] = []
+
+    def _x(text: str) -> str:
+        out, put, unset = expand_env_refs(text, environ)
+        values.extend(put)
+        missing.extend(n for n in unset if n not in missing)
+        return out
+
+    command = _x(server.command or "")
+    args = [_x(a) for a in server.args]
+    env = {k: _x(v) if isinstance(v, str) else v for k, v in server.env.items()}
+    return command, args, env, values, missing
+
+
+def filled_values(
+    server: ServerConfig, environ: Mapping[str, str] | None = None
+) -> list[str]:
+    """Return the values ``--expand-env`` puts into *server*'s launch.
+
+    Only values of ``_MIN_REDACTED_ENV_VALUE`` characters or more: shorter
+    ones ("eu", "1") would blank out ordinary words. Empty when
+    ``--expand-env`` is off. The caller redacts them from what it shows and
+    keeps them out of what it stores.
+    """
+    if not _expand_env or server.transport != TransportType.STDIO:
+        return []
+    _, _, _, values, _ = _expanded_launch(
+        server, os.environ if environ is None else environ
+    )
+    return [v for v in values if len(v) >= _MIN_REDACTED_ENV_VALUE]
+
+
+def redact_values(obj: Any, values: list[str]) -> Any:
+    """Return *obj* (str, list, tuple or dict, nested) with *values* redacted."""
+    if not values:
+        return obj
+    if isinstance(obj, str):
+        for value in sorted(set(values), key=len, reverse=True):
+            obj = obj.replace(value, _REDACTED)
+        return obj
+    if isinstance(obj, list):
+        return [redact_values(v, values) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(redact_values(v, values) for v in obj)
+    if isinstance(obj, dict):
+        return {k: redact_values(v, values) for k, v in obj.items()}
+    return obj
+
+
+def connect_identity(server: ServerConfig) -> dict[str, str] | None:
+    """Return the ``clientInfo`` to connect to *server* with, or ``None``.
+
+    A server can show one tool list to a scanner and another to the agent: it
+    reads the client's name in ``initialize``.  The MCP SDK's default name is
+    ``mcp`` (version ``0.1.0``), which no agent sends.  So:
+
+    - ``--identify-as`` wins when it is set;
+    - a server from a Claude Code config (client ``claude-code*``) is asked
+      as Claude Code, with the identity a live Claude Code session sent;
+    - any other server gets ``None``: the SDK default.  The names other
+      clients send are not verified here, and a wrong guess would record
+      tools that the real client never sees.
+    """
+    if _identity_override is not None:
+        return dict(_identity_override)
+    if server.client.startswith("claude-code"):
+        return dict(CLAUDE_CODE_IDENTITY)
+    return None
+
+
+def _session_class(client_session_cls: Any, server: ServerConfig) -> Any:
+    """Return *client_session_cls* bound to the identity for *server*."""
+    identity = connect_identity(server)
+    if identity is None:
+        return client_session_cls
+    try:
+        if "client_info" not in inspect.signature(client_session_cls).parameters:
+            # An SDK whose session takes no identity: connect as before.
+            return client_session_cls
+        from mcp.types import Implementation  # type: ignore[import-untyped]
+
+        info = Implementation(**identity)
+    except Exception:  # noqa: BLE001 - an SDK without these fields: default identity
+        return client_session_cls
+    return functools.partial(client_session_cls, client_info=info)
+
+
 async def _enumerate(
     server: ServerConfig,
     auth_token: str | None = None,
@@ -209,13 +405,14 @@ async def _enumerate(
     except ImportError:
         return ServerEnumeration(error=_mcp_missing_message())
 
+    session_cls = _session_class(ClientSession, server)
     if server.transport in (TransportType.SSE, TransportType.STREAMABLE_HTTP):
         return await _enumerate_sse(
-            server, ClientSession, sse_client, auth_token=auth_token
+            server, session_cls, sse_client, auth_token=auth_token
         )
     if server.transport == TransportType.STDIO:
         return await _enumerate_stdio(
-            server, ClientSession, stdio_client, StdioServerParameters
+            server, session_cls, stdio_client, StdioServerParameters
         )
     return ServerEnumeration(
         error=f"Transport {server.transport!r} does not support live enumeration"
@@ -243,9 +440,23 @@ async def _enumerate_stdio(
 
     # Build a minimal env from the allowlist, then overlay server-specific vars.
     # This prevents leaking the user's full environment to untrusted servers.
+    # With --expand-env, only the variables that the config names reach the
+    # server (as values of its own command, args and env), as with the agent.
+    command, args, server_env = server.command, list(server.args), dict(server.env)
+    put_in: list[str] = []
+    not_set: list[str] = []
+    if _expand_env:
+        command, args, server_env, put_in, not_set = _expanded_launch(
+            server, os.environ
+        )
     env = {k: v for k, v in os.environ.items() if k in SAFE_ENV_VARS}
-    env.update(server.env)
-    params = params_cls(command=server.command, args=server.args, env=env)
+    env.update(server_env)
+    launch = server.model_copy(
+        update={"command": command, "args": args, "env": server_env}
+    )
+    params = params_cls(command=command, args=args, env=env)
+    # Every value from the environment is redacted from what the server says.
+    secrets = [*server_env.values(), *put_in]
 
     # Capture stderr to a real temporary file so:
     # (a) it never leaks to the user's terminal, and
@@ -258,7 +469,7 @@ async def _enumerate_stdio(
     with tempfile.TemporaryFile(mode="w+b") as stderr_buf:
         try:
             result = await _run_stdio_session(
-                server,
+                launch,
                 env,
                 params,
                 params_cls,
@@ -279,8 +490,8 @@ async def _enumerate_stdio(
     captured_stderr = (
         redact_server_text(
             raw_stderr.decode("utf-8", errors="replace").strip(),
-            server.env.values(),
-            server.args,
+            secrets,
+            args,
         )
         if raw_stderr
         else None
@@ -288,9 +499,7 @@ async def _enumerate_stdio(
 
     if failure is not None or result is None:
         reason = (
-            redact_server_text(
-                describe_exception(failure), server.env.values(), server.args
-            )
+            redact_server_text(describe_exception(failure), secrets, args)
             if failure is not None
             else "no result"
         )
@@ -298,6 +507,10 @@ async def _enumerate_stdio(
         last = _last_line(captured_stderr)
         if last:
             error += f" (server stderr: {last})"
+        if not_set:
+            # Names only: they match [A-Za-z_][A-Za-z0-9_]*, so they are safe
+            # to print.  This is the usual reason a keyed server fails in CI.
+            error += f" (--expand-env: not set: {', '.join(not_set)})"
         return ServerEnumeration(error=error, server_stderr=captured_stderr or None)
 
     return ServerEnumeration(
